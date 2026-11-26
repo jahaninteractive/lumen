@@ -150,6 +150,7 @@ class DarktablePipeline:
         develop: dict[str, object] | None = None, stem_suffix: str | None = None,
         watermark: str | None = None, place: str | None = None, country: str | None = None,
         subfolder: str | None = None, gps: tuple[float, float] | None = None,
+        captured_at: datetime | None = None,
         runner: Callable[..., subprocess.CompletedProcess[str]] | None = None,
     ) -> JpegExportResult:
         if preset not in EXPORT_PRESETS:
@@ -248,6 +249,11 @@ class DarktablePipeline:
                     capture = dict(source_exif.get_ifd(34665))
                     capture.pop(40965, None)  # Interop IFD offset is meaningless in the new file.
                     capture[40961] = 1  # EXIF sRGB
+                    # A capture time the photographer typed in Lumen, handed over only when the file has none: a stamp on
+                    # the render is then the renderer's own (darktable writes the staged copy's mtime), so it is replaced.
+                    typed_time = None
+                    if captured_at is not None:
+                        typed_time = capture[36867] = captured_at.strftime("%Y:%m:%d %H:%M:%S")
                     if options["include_gps"] and (camera_gps := source_exif.get_ifd(34853)):
                         exif[34853] = dict(camera_gps)
                     elif options["include_gps"] and gps is not None:  # a position the photographer typed in Lumen
@@ -311,6 +317,8 @@ class DarktablePipeline:
                                 f"-IFD0:Rating={effective_rating}", f"-XMP<={work / 'lumen.xmp'}"]
                         if 34853 in exif and 34853 not in source_exif:  # a typed position; the camera's own fix is already in the file
                             tags += [f"-GPSLatitude={gps[0]}", f"-GPSLatitudeRef={gps[0]}", f"-GPSLongitude={gps[1]}", f"-GPSLongitudeRef={gps[1]}"]
+                        if typed_time:
+                            tags.append(f"-DateTimeOriginal={typed_time}")
                     else:
                         tags = []
                         image.save(temporary, format="JPEG", **encoding,

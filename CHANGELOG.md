@@ -5,6 +5,16 @@ Versions follow `MAJOR.MINOR.PATCH`. The version lives in
 UI, in `lumen --version`, and as `version` in `lumen doctor --json` and
 `GET /api/status`.
 
+## 0.10.1 (2026-11-25)
+
+- A burst's header on the contact sheet now says **no location** when none of its frames has a GPS fix or a place name, and **no capture time** when a frame has none, in red, so you know before the map, a day filter or an export comes up short; the note goes as soon as a place or position is added.
+
+- Batches on the Online engine (tag, problem scan, assist, sky triage, and Pick and develop every burst) now have four frames with the service at once instead of one, so a long batch finishes in roughly a quarter of the time. This Mac and Base still take one frame at a time.
+
+- A frame whose file has no capture time (a PNG, a scan, a stripped JPEG) can be given one: the frame view's **EXIF** tab says **No capture time** and offers **Add capture time**, which takes the camera's local time like `2026-11-26 14:30:00` (seconds optional). The frame then sorts, joins a burst and filters by day like any other, and its exports carry the time. A typed time shows as **Captured (typed)** and can be corrected with **Edit capture time**; a time from the camera cannot be changed, and the original file is never written.
+
+- Fixed: **Pick and develop every burst** no longer asks for or saves develop settings on a pick that is not a raw (a HEIC, PNG, TIFF or camera JPEG). Develop is for raws, and such a frame then refused to export with "saved develop settings need the raw developer". A frame already caught by this exports again once its develop is cleared.
+
 ## 0.10.0 (2026-11-24)
 
 - Straighten a tilted horizon on the Develop tab: an angle from -15 to 15 degrees by slider or number, **Auto** to take the horizon Lumen measured, **Draw horizon** to drag along a line that should be level or upright, and a grid over the image while you do. The edges are trimmed to the largest rectangle of the same shape (about 5% of a 3:2 frame at 1 degree, 22% at 5), the megapixels left are shown, the export matches the preview, a crop is taken from the straightened frame, and **Apply to every frame in this burst** leaves the angle out, since each frame has its own (the section sits below that button). **Suggest settings** offers the review model the measured angle to accept or decline, and **Pick and develop every burst** saves an accepted angle with the pick's develop, or levels an untouched raw pick from the measurement alone when no advice comes back. Night-sky frames are never offered an angle.

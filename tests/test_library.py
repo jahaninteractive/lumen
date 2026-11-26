@@ -708,6 +708,80 @@ class LibraryTests(unittest.TestCase):
                 with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
                     library.set_location(photo_id, position, scope=scope)
 
+    def capture_time_library(self):
+        """A library holding `plain.png` (no capture time) and `shot.jpg` (14:30:00 from the camera)."""
+        self.image_path.unlink()
+        Image.new("RGB", (120, 90), "gray").save(self.source_dir / "plain.png")
+        exif = Image.Exif(); exif[36867] = "2026:11:26 14:30:00"
+        Image.new("RGB", (120, 90), "navy").save(self.source_dir / "shot.jpg", exif=exif)
+        library = Library(Settings(library_dir=self.library_dir))
+        self.addCleanup(library.close)
+        library.import_path(self.source_dir)
+        return library, {Path(photo.path).stem: photo.id for photo in library.catalog.list_photos()}
+
+    def test_set_captured_at_stores_a_typed_time_and_marks_it_typed(self):
+        library, ids = self.capture_time_library()
+        self.assertIsNone(library.catalog.get_photo(ids["plain"]).captured_at)
+        result = library.set_captured_at(ids["plain"], " 2026-11-26 14:30 ")
+        photo = library.catalog.get_photo(ids["plain"])
+        self.assertEqual({"photo_id": ids["plain"], "captured_at": "2026-11-26T14:30:00", "captured_at_typed": True}, result)
+        self.assertEqual(datetime(2026, 11, 26, 14, 30), photo.captured_at)
+        self.assertTrue(library.captured_at_typed(photo))
+        last = library.catalog.events_for(ids["plain"])[-1]
+        self.assertEqual(("captured_at_set", {"captured_at": "2026-11-26T14:30:00"}), (last.kind, last.details))
+        library.set_captured_at(ids["plain"], "2026-11-26T14:30:05")  # a typed time can be corrected
+        self.assertEqual(datetime(2026, 11, 26, 14, 30, 5), library.catalog.get_photo(ids["plain"]).captured_at)
+
+    def test_set_captured_at_refuses_a_camera_time_and_a_malformed_one(self):
+        library, ids = self.capture_time_library()
+        with self.assertRaisesRegex(ValueError, "already has a capture time from the camera"):
+            library.set_captured_at(ids["shot"], "2026-11-27 09:00")
+        shot = library.catalog.get_photo(ids["shot"])
+        self.assertEqual((datetime(2026, 11, 26, 14, 30), False), (shot.captured_at, library.captured_at_typed(shot)))
+        for text in ("2026-02-30 10:00", "2026-11-26", "2026-11-26 14:30:00+02:00", "2026-11-26T14:30:00Z", "", "yesterday",
+                     "2026-11-26 25:00"):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "2026-11-26 14:30:00"):
+                library.set_captured_at(ids["plain"], text)
+        self.assertIsNone(library.catalog.get_photo(ids["plain"]).captured_at)
+        with self.assertRaisesRegex(ValueError, "unknown photo ID"):
+            library.set_captured_at(999, "2026-11-26 14:30")
+
+    def test_a_typed_capture_time_joins_the_burst_its_time_puts_it_in(self):
+        library, ids = self.capture_time_library()
+        together = lambda: any({ids["plain"], ids["shot"]} <= {photo["id"] for photo in group["photos"]}
+                               for group in library.list_groups())
+        self.assertFalse(together())
+        library.set_captured_at(ids["plain"], "2026-11-26 14:30:01")
+        self.assertTrue(together())
+
+    def test_a_reimport_keeps_a_typed_capture_time_until_the_file_has_one(self):
+        library, ids = self.capture_time_library()
+        library.set_captured_at(ids["plain"], "2026-11-26 14:30")
+        library.import_path(self.source_dir)
+        photo = library.catalog.get_photo(ids["plain"])
+        self.assertEqual((datetime(2026, 11, 26, 14, 30), True), (photo.captured_at, library.captured_at_typed(photo)))
+        read = library_module.read_metadata
+        with patch("lumen.library.read_metadata",
+                   side_effect=lambda path: read(path) | {"captured_at": "2026-01-02T03:04:05"}):
+            library.import_path(self.source_dir)
+        photo = library.catalog.get_photo(ids["plain"])
+        self.assertEqual((datetime(2026, 1, 2, 3, 4, 5), False), (photo.captured_at, library.captured_at_typed(photo)))
+
+    def test_export_hands_the_pipeline_a_capture_time_only_when_it_was_typed(self):
+        library, ids = self.capture_time_library()
+        library.set_captured_at(ids["plain"], "2026-11-27 09:00")
+        handed = {}
+
+        class Recorder:
+            def export_jpeg(self, source, profile=None, **kwargs):
+                handed[source.stem] = kwargs["captured_at"]
+                raise ValueError("recorded")
+
+        with patch("lumen.library.PipelineRegistry.darktable", return_value=Recorder()):
+            library.export_jpegs(library_module.ExportRequest((ids["plain"], ids["shot"]), None))
+        self.assertEqual({"plain": datetime(2026, 11, 27, 9, 0), "shot": None}, handed,
+                         "a camera's time is the file's to carry; a renderer's stamp must never pass for it")
+
     def test_a_typed_position_can_be_corrected_where_it_was_typed_and_a_camera_fix_cannot(self):
         self.image_path.unlink()
         for name, stamp in (("d0", "2026:10:22 08:00:00"), ("d1", "2026:10:22 08:00:01"), ("d2", "2026:10:22 08:00:02"),
@@ -3812,6 +3886,7 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(2, len(FakeTagger.calls))
         self.assertIn("wildlife", FakeTagger.calls[0])
 
+    @patch("lumen.library.is_raw", new=lambda path: True)  # the JPEGs stand in for raws
     def test_batch_frame_count_matches_what_the_job_sends(self):
         class FakeTagger:
             model, role = "fast-model", "fast"
@@ -4028,6 +4103,36 @@ class LibraryTests(unittest.TestCase):
                 self.assertEqual(("fast", '{"r":1}'), (event.details["role"], event.details["raw_response"]))
                 self.assertEqual("succeeded", library.job_status(job.id)["status"])
 
+    def test_batch_job_sends_frames_side_by_side_on_online_and_one_at_a_time_otherwise(self):
+        class FakeTagger:
+            model, role = "fast-model", "fast"
+            def __init__(self):
+                self.lock, self.active, self.peak = threading.Lock(), 0, 0
+            def review_rejects(self, preview):
+                with self.lock:
+                    self.active += 1
+                    self.peak = max(self.peak, self.active)
+                threading.Event().wait(0.05)
+                with self.lock:
+                    self.active -= 1
+                return RejectReview([], False, 0.8, "{}")
+
+        for engine, peak in (("online", library_module.ONLINE_PARALLEL), ("base", 1), ("mac", 1)):
+            with self.subTest(engine=engine), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                for index in range(8):
+                    Image.new("RGB", (120 + index, 90), (index * 20, 0, 0)).save(root / f"p{index}.jpg")
+                with Library(Settings(library_dir=root / "library", ai_engine=engine)) as library:
+                    library.import_path(root)
+                    tagger = FakeTagger()
+                    job = library.start_reject_review_job(tagger, scope="all")
+                    library.wait_for_job(job.id)
+                    self.assertEqual("succeeded", library.job_status(job.id)["status"])
+                    self.assertEqual(peak, tagger.peak)
+                    self.assertTrue(all("problems" in library.catalog.get_tags(photo.id)["data"]
+                                        for photo in library.catalog.list_photos()))
+                    self.assertEqual(8, library.job_status(job.id)["processed"])
+
     def test_apply_reject_suggestions_uses_ids_not_counts_and_keep_dismisses(self):  # Review Focus
         class FakeTagger:
             model, role = "fast-model", "fast"
@@ -4144,6 +4249,7 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(["Mine.", "Lion at rest.", "Lion at rest."], redone_captions, "redo never replaces the photographer's caption")
         self.assertEqual((6, 6, 4), (FakeFast.tags, FakeFast.reviews, FakeReview.captions))
 
+    @patch("lumen.library.is_raw", new=lambda path: True)  # the JPEGs stand in for raws
     def test_cull_job_picks_each_burst_with_the_review_model_and_develops_the_pick(self):
         from lumen.omlx import DevelopAdvice
 
@@ -4202,6 +4308,7 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual((1, 5), (FakeReview.critiques, FakeReview.advice), "a hand-picked burst is never critiqued")
         self.assertEqual(5 + 4 + 1, len(calls), "one render per advice, per develop, and for the clear")
 
+    @patch("lumen.library.is_raw", new=lambda path: True)  # the JPEGs stand in for raws
     def test_cull_job_logs_a_burst_that_changed_and_carries_on(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory); self._burst(root)
@@ -4376,6 +4483,22 @@ class LibraryTests(unittest.TestCase):
             self.assertEqual({"picked": 0, "advised": 0, "developed": 0, "skipped": 4, "failed": 0}, status["result"])
             self.assertEqual({"exposure_ev": 0.5}, library.develop_for(ids["kept"]).to_dict())
             self.assertEqual([None] * 3, [library.develop_for(ids[name]) for name in ("cleared", "stars", "plain")])
+
+    def test_cull_job_never_advises_or_develops_a_pick_that_is_not_a_raw(self):
+        from lumen.omlx import DevelopAdvice
+
+        class FakeReview:
+            model, role = "review-model", "review"
+            def suggest_develop(self, render, **kwargs):
+                return DevelopAdvice({"exposure_ev": 0.3}, "Lift the shadows.", "{}")
+
+        with tempfile.TemporaryDirectory() as directory:
+            status, ids, library = self.cull_raws(Path(directory), FakeReview(), burst=False, jpegs=("plain",))
+            self.assertEqual({"picked": 0, "advised": 1, "developed": 1, "skipped": 1, "failed": 0}, status["result"])
+            self.assertIsNotNone(library.develop_for(ids["lone"]))
+            self.assertIsNone(library.latest_develop_advice(ids["plain"]), "the export could not honour it")
+            self.assertIsNone(library.develop_for(ids["plain"]))
+            self.assertEqual(1, library.batch_frame_count("cull", redo=True), "only the raw would be sent")
 
     def test_cull_job_logs_a_frame_whose_levelling_fails_and_carries_on(self):
         render = self.develop_render([])

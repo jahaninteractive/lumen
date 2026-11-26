@@ -552,6 +552,7 @@ def make_server(settings: Settings, host: str = "127.0.0.1", port: int = 8765) -
                     develop = library.develop_for(item["photo"].id) if item else None
                     crop = library.catalog.get_crop(item["photo"].id) if item else None
                     location_typed = library.location_typed(item["photo"]) if item else False
+                    captured_at_typed = library.captured_at_typed(item["photo"]) if item else False
                     advice = library.latest_develop_advice(item["photo"].id) if item else None
                     straighten_auto = library.straighten_auto(item["photo"].id) if item else None
                     terrain = None if not item or _MAP_BUILD_LOCK.locked() else library.terrain_for(item["photo"])
@@ -567,6 +568,7 @@ def make_server(settings: Settings, host: str = "127.0.0.1", port: int = 8765) -
                     photo.pop(key, None)
                 photo["preview_url"] = preview_url
                 photo["location_typed"] = location_typed  # only a position typed in Lumen can be edited
+                photo["captured_at_typed"] = captured_at_typed  # likewise a capture time
                 if terrain is not None:
                     photo["terrain"] = terrain
                 self._send_json({"photo": photo, "develop": develop and develop.to_dict(),
@@ -1203,6 +1205,14 @@ def make_server(settings: Settings, host: str = "127.0.0.1", port: int = 8765) -
                         raise ValueError("location requires a position string of at most 80 characters and a scope string")
                     with Library(settings) as library:
                         self._send_json(library.set_location(int(match.group(1)), payload["position"], scope=payload["scope"]))
+                    return
+                match = re.fullmatch(r"/api/photos/(\d+)/captured-at", path)
+                if match:
+                    if payload.keys() != {"captured_at"} or not (
+                            isinstance(payload["captured_at"], str) and len(payload["captured_at"]) <= 40):
+                        raise ValueError("captured-at requires a captured_at string of at most 40 characters")
+                    with Library(settings) as library:
+                        self._send_json(library.set_captured_at(int(match.group(1)), payload["captured_at"]))
                     return
                 match = re.fullmatch(r"/api/groups/(\d+)/triage", path)
                 if match:

@@ -13,6 +13,7 @@ import tempfile
 import threading
 from array import array
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from types import SimpleNamespace
 from dataclasses import asdict, dataclass, field, replace
@@ -71,6 +72,10 @@ def _coordinated(method):
     return coordinated
 
 
+# ponytail: fixed; a service that answers 429 at this rate fails those frames (a re-run picks them up), so make
+# it a setting or back off on 429 if one does.
+ONLINE_PARALLEL = 4  # frames a batch job has with the Online engine at once
+
 ASTRO_SKIES = {"night_sky", "aurora", "milky_way"}  # the triage classes that make a frame astro
 
 _ABSOLUTE_PATH = re.compile(r"'?/[^\s'\"]+'?")
@@ -104,6 +109,19 @@ def _astro_preview_name(artifact) -> str | None:
     if "preview" in artifact.settings:
         return artifact.settings["preview"]
     return "preview.jpg" if (Path(artifact.path).parent / "preview.jpg").is_file() else None
+
+
+CAPTURE_TIME_SAMPLE = "2026-11-26 14:30:00"
+
+
+def parse_capture_time(text: str) -> datetime:
+    """`YYYY-MM-DD HH:MM[:SS]`, camera-local with no zone, as every capture time in the catalog is."""
+    try:
+        if not isinstance(text, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?", text.strip()):
+            raise ValueError
+        return datetime.fromisoformat(text.strip())
+    except ValueError:
+        raise ValueError(f"capture time must look like {CAPTURE_TIME_SAMPLE} (seconds are optional)") from None
 
 
 def _stable_key(first: Photo) -> str:
@@ -385,6 +403,28 @@ class Library:
         named = self.catalog.get_photo(photo_id)
         return {"photo_ids": [target.id for target in targets], "latitude": latitude, "longitude": longitude,
                 "place": named.place, "country": named.place_country, "location_typed": True}
+
+    @_coordinated
+    def set_captured_at(self, photo_id: int, text: str) -> dict:
+        """A capture time the photographer typed for a frame whose file carries none; a typed one can be corrected,
+        the camera's never. The frame then joins whichever burst its time puts it in."""
+        captured = parse_capture_time(text)
+        photo = self.catalog.get_photo(photo_id) if type(photo_id) is int else None
+        if not photo:
+            raise ValueError(f"unknown photo ID: {photo_id}")
+        if photo.captured_at is not None and not self.captured_at_typed(photo):
+            raise ValueError("this frame already has a capture time from the camera")
+        self.catalog.update_captured_at(photo_id, captured)
+        self.catalog.append_event(photo_id, "captured_at_set", {"captured_at": captured.isoformat()})
+        self._regroup_and_write_sidecars()
+        return {"photo_id": photo_id, "captured_at": captured.isoformat(), "captured_at_typed": True}
+
+    def captured_at_typed(self, photo: Photo) -> bool:
+        """The frame's capture time is the last one the photographer typed, not the camera's."""
+        if photo.captured_at is None:
+            return False
+        last = next((event for event in reversed(self.catalog.events_for(photo.id)) if event.kind == "captured_at_set"), None)
+        return last is not None and last.details["captured_at"] == photo.captured_at.isoformat()
 
     def location_typed(self, photo: Photo) -> bool:
         """The frame's fix is the last position the photographer typed, not the camera's (a re-import that changed
@@ -824,15 +864,18 @@ class Library:
             with Library(self.settings, job_runner=runner) as worker:
                 groups = worker.list_groups()
                 counts = {"picked": 0, "advised": 0, "developed": 0, "skipped": 0, "failed": 0}
-                for index, group in enumerate(groups, 1):
-                    if context.cancelled:
+
+                def one(worker, group) -> tuple[str, ...]:
+                    try:  # one burst never ends the job
+                        return worker._cull_group(group, review, job, redo=redo)
+                    except Exception as error:
+                        worker._log_job(job, f"{Path(group['photos'][0]['path']).name}: {type(error).__name__}: {error}")
+                        return ("failed",)
+
+                for index, (group, names) in enumerate(worker._each(runner, context, groups, one), 1):
+                    if names is None:
                         break
                     label = Path(group["photos"][0]["path"]).name
-                    try:  # one burst never ends the job
-                        names = worker._cull_group(group, review, job, redo=redo)
-                    except Exception as error:
-                        worker._log_job(job, f"{label}: {type(error).__name__}: {error}")
-                        names = ("failed",)
                     for name in names:
                         counts[name] += 1
                     context.update_progress(index / len(groups), label=label[:200], processed=index, total=len(groups))
@@ -859,7 +902,8 @@ class Library:
         if chosen is None and critique is None:  # the advised pick is one of the critiqued frames
             return {photo["id"] for photo in _critique_frames(kept)}
         chosen = chosen or next((photo for photo in kept if photo["id"] == critique["photo_id"]), None)
-        if chosen is None or not (redo or self.latest_develop_advice(chosen["id"]) is None):
+        if (chosen is None or not is_raw(chosen["path"])
+                or not (redo or self.latest_develop_advice(chosen["id"]) is None)):
             return set()
         return {chosen["id"]}
 
@@ -890,6 +934,8 @@ class Library:
             except ValueError as error:  # the frame left its burst since the snapshot
                 self._log_job(job, f"{Path(chosen['path']).name}: pick {type(error).__name__}: {error}")
                 return (*names, "failed")
+        if not is_raw(chosen["path"]):  # develop is for raws: an export could not honour settings on anything else
+            return tuple(names) or ("skipped",)
         if review is not None and (redo or self.latest_develop_advice(chosen["id"]) is None):
             try:
                 self.suggest_develop(chosen["id"], review, settings=self.develop_for(chosen["id"]) or DevelopSettings())
@@ -993,17 +1039,22 @@ class Library:
                 photos = worker._scope_photos(ids)
                 counts = dict.fromkeys(counters, 0)
                 failed_photo_ids = []
-                for index, photo in enumerate(photos, 1):
-                    if context.cancelled:
+
+                def one(worker, photo) -> tuple[str, ...]:
+                    try:
+                        return per_photo(worker, photo, job)
+                    except (OmlxError, ValueError, OSError) as error:
+                        worker._log_job(job, f"{Path(photo.path).name}: {type(error).__name__}: {error}")
+                        return ("failed", "")  # "" marks the whole frame as failed, not one step of it
+
+                for index, (photo, names) in enumerate(worker._each(runner, context, photos, one), 1):
+                    if names is None:
                         break
-                    with worker._mutation():
-                        try:
-                            for name in per_photo(worker, photo, job):  # names outside counters appear once used
-                                counts[name] = counts.get(name, 0) + 1
-                        except (OmlxError, ValueError, OSError) as error:
-                            counts["failed"] += 1
-                            failed_photo_ids.append(photo.id)
-                            worker._log_job(job, f"{Path(photo.path).name}: {type(error).__name__}: {error}")
+                    if "" in names:
+                        failed_photo_ids.append(photo.id)
+                    for name in names:  # names outside counters appear once used
+                        if name:
+                            counts[name] = counts.get(name, 0) + 1
                     context.update_progress(index / len(photos), label=Path(photo.path).name[:200],
                                             processed=index, total=len(photos))
                 with worker._mutation():
@@ -1013,6 +1064,20 @@ class Library:
         self._submit_job(runner, job, work)
         return job
 
+    def _each(self, runner, context, items, one):
+        """Yield (item, one(worker, item)) in order for a model job, each item on a Library of its own (a catalog
+        connection belongs to one thread). Online takes ONLINE_PARALLEL items at a time, since a service answers
+        several requests at once and this Mac or a Base server does not. The result is None once the job is
+        cancelled. `one` takes the mutation lock only to write, never across a model call."""
+        def run(item):
+            if context.cancelled:
+                return None
+            with Library(self.settings, job_runner=runner) as worker:
+                return one(worker, item)
+
+        with ThreadPoolExecutor(ONLINE_PARALLEL if self.settings.ai_engine == "online" else 1) as pool:
+            yield from zip(items, pool.map(run, items))
+
     def _review_rejects_one(self, photo_id: int, tagger, *, job_id: int | None = None):
         photo = self.catalog.get_photo(photo_id)
         if not photo or not photo.preview_path:
@@ -1021,21 +1086,24 @@ class Library:
         try:
             review = tagger.review_rejects(Path(photo.preview_path))
         except Exception as error:
-            self.catalog.append_event(photo_id, "reject_review_failed", {
-                "model": getattr(tagger, "model", "unknown"), "role": role, "error": str(error),
-                "raw_response": getattr(error, "raw_response", None)} | _job_detail(job_id))
-            self._write_sidecar(photo_id)
+            with self._mutation():
+                self.catalog.append_event(photo_id, "reject_review_failed", {
+                    "model": getattr(tagger, "model", "unknown"), "role": role, "error": str(error),
+                    "raw_response": getattr(error, "raw_response", None)} | _job_detail(job_id))
+                self._write_sidecar(photo_id)
             raise
-        existing = self.catalog.get_tags(photo_id)
-        problems = {"items": review.problems, "kinds": [item["kind"] for item in review.problems],
-                    "suggest_reject": review.suggest_reject, "confidence": review.confidence,
-                    "reviewed_at": datetime.now(timezone.utc).isoformat()}
-        self.catalog.save_tags(photo_id, (existing["data"] if existing else {}) | {"problems": problems},
-                               existing["model"] if existing else tagger.model)
-        self.catalog.append_event(photo_id, "reject_suggested", {
-            "model": tagger.model, "role": role, "problems": review.problems, "suggest_reject": review.suggest_reject,
-            "confidence": review.confidence, "raw_response": review.raw_response} | _job_detail(job_id))
-        self._write_sidecar(photo_id)
+        with self._mutation():
+            existing = self.catalog.get_tags(photo_id)
+            problems = {"items": review.problems, "kinds": [item["kind"] for item in review.problems],
+                        "suggest_reject": review.suggest_reject, "confidence": review.confidence,
+                        "reviewed_at": datetime.now(timezone.utc).isoformat()}
+            self.catalog.save_tags(photo_id, (existing["data"] if existing else {}) | {"problems": problems},
+                                   existing["model"] if existing else tagger.model)
+            self.catalog.append_event(photo_id, "reject_suggested", {
+                "model": tagger.model, "role": role, "problems": review.problems,
+                "suggest_reject": review.suggest_reject, "confidence": review.confidence,
+                "raw_response": review.raw_response} | _job_detail(job_id))
+            self._write_sidecar(photo_id)
         return review
 
     def _triage_one(self, photo: Photo, tagger, *, job_id: int | None = None):
@@ -1045,19 +1113,21 @@ class Library:
         try:
             triage = tagger.triage_astro(Path(photo.preview_path))
         except Exception as error:
-            self.catalog.append_event(photo.id, "astro_triage_failed", {
-                "model": getattr(tagger, "model", "unknown"), "role": role, "error": str(error),
-                "raw_response": getattr(error, "raw_response", None)} | _job_detail(job_id))
-            self._write_sidecar(photo.id)
+            with self._mutation():
+                self.catalog.append_event(photo.id, "astro_triage_failed", {
+                    "model": getattr(tagger, "model", "unknown"), "role": role, "error": str(error),
+                    "raw_response": getattr(error, "raw_response", None)} | _job_detail(job_id))
+                self._write_sidecar(photo.id)
             raise
-        existing = self.catalog.get_tags(photo.id)
-        self.catalog.save_tags(photo.id, (existing["data"] if existing else {}) | {
-            "sky": {"class": triage.sky, "confidence": triage.confidence}, "issues": list(triage.issues)},
-            existing["model"] if existing else tagger.model)
-        self.catalog.append_event(photo.id, "astro_triaged", {
-            "model": tagger.model, "role": role, "sky": triage.sky, "confidence": triage.confidence,
-            "issues": list(triage.issues), "raw_response": triage.raw_response} | _job_detail(job_id))
-        self._write_sidecar(photo.id)
+        with self._mutation():
+            existing = self.catalog.get_tags(photo.id)
+            self.catalog.save_tags(photo.id, (existing["data"] if existing else {}) | {
+                "sky": {"class": triage.sky, "confidence": triage.confidence}, "issues": list(triage.issues)},
+                existing["model"] if existing else tagger.model)
+            self.catalog.append_event(photo.id, "astro_triaged", {
+                "model": tagger.model, "role": role, "sky": triage.sky, "confidence": triage.confidence,
+                "issues": list(triage.issues), "raw_response": triage.raw_response} | _job_detail(job_id))
+            self._write_sidecar(photo.id)
         return triage
 
     def _sky(self, photo_id: int) -> str | None:
@@ -2345,7 +2415,8 @@ class Library:
                     reserved_paths={Path(artifact.path) for artifact in self.catalog.list_artifacts()},
                     preset=request.preset, develop=settings, stem_suffix=stem_suffix, watermark=request.watermark,
                     place=photo.place, country=photo.place_country, subfolder=_export_folder(photo, request),
-                    gps=(photo.latitude, photo.longitude) if photo.latitude is not None and photo.longitude is not None else None)
+                    gps=(photo.latitude, photo.longitude) if photo.latitude is not None and photo.longitude is not None else None,
+                    captured_at=photo.captured_at if self.captured_at_typed(photo) else None)
                 if not rendered.success:
                     if done:  # The developed JPEG published; the companion did not, so neither stands.
                         raise RuntimeError(f"the untouched version failed, so the developed JPEG was withdrawn "
@@ -2923,6 +2994,8 @@ class Library:
         previous = self.catalog.photo_by_path(str(source))
         metadata = read_metadata(source)
         captured = datetime.fromisoformat(metadata["captured_at"]) if metadata["captured_at"] else None
+        if captured is None and previous and previous.fingerprint == fingerprint and self.captured_at_typed(previous):
+            captured = previous.captured_at  # typed in Lumen; the file still has none
         preview_path = self.settings.preview_dir / f"{fingerprint}.jpg"
         preview_existed = preview_path.exists()  # Previews are content-addressed; an existing one is never rewritten.
         self.previews.create_preview(source, preview_path)

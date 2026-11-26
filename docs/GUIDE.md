@@ -410,6 +410,11 @@ The right column has four remembered tabs:
   program, metering, focus mode, flash, white balance, capture time and zone,
   image size, shutter count, firmware, and artist, read from the original each
   time the tab opens (nothing is stored; an offline original says so).
+  A file with no capture time says **No capture time** and offers **Add capture
+  time**: type the camera's local time, like `2026-11-26 14:30:00` (seconds
+  are optional). Lumen keeps it in its catalog, never in your file, shows it
+  as **Captured (typed)**, lets you correct it with **Edit capture time**, and
+  writes it into exports. A time from the camera cannot be changed.
 
 One **Export this frame** button sits in the dialog footer on every tab, using
 the Export tab's size and watermark, with **Also export the untouched version**

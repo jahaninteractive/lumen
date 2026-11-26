@@ -407,6 +407,29 @@ function startTime(group, withDate = false) {
   return withDate ? date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
+// What a burst lacks that later steps need: a place or fix on any frame (map, exports' GPS), a capture time on every frame (day filter, track geotagging).
+function missingFacts(group) {
+  return [group.photos.every(photo => photo.latitude == null && !photo.place) ? 'no location' : null,
+    group.photos.some(photo => !photo.captured_at) ? 'no capture time' : null].filter(Boolean);
+}
+
+// The header line of a burst: what is known, then what is missing in the danger colour (the words carry it, not the colour).
+function fillBurstFacts(facts, group) {
+  const known = (group.frame_count === 1 ? [startTime(group)]  // the day heading in the rail carries the date; the tile names the frame
+    : [frameCount(group.frame_count), startTime(group, true), bestFrame(group) ? `best ${bestFrame(group).name}${bestFrame(group).model_pick ? " (model's pick)" : ''}` : null]).filter(Boolean).join(' · ');
+  const missing = Object.assign(document.createElement('span'), { className: 'burst-missing', textContent: missingFacts(group).join(' · ') });
+  facts.textContent = known;  // drops the previous note with it
+  if (missing.textContent) facts.append(known ? ' · ' : '', missing);
+}
+
+// After a place or position is saved the frames in state already hold it; the headers on the page follow.
+function refreshBurstFacts() {
+  for (const section of document.querySelectorAll('.burst')) {
+    const group = state.groups.find(item => String(item.id) === section.dataset.burst);
+    if (group) fillBurstFacts(section.querySelector('.burst-facts'), group);
+  }
+}
+
 function batchText(group, index) {
   const time = startTime(group);
   return `Burst ${index + 1} · ${frameCount(group.frame_count)}${time ? ` · ${time}` : ''}${allRejected(group) ? ` · ${NO_KEEPER}` : ''}`;
@@ -490,9 +513,8 @@ function burstSection(group, groupIndex, frames) {
   heading.id = `burst-${group.id}-heading`;
   heading.textContent = `Burst ${groupIndex + 1}`;
   const facts = document.createElement('span');
-  facts.className = 'quiet';
-  facts.textContent = single ? startTime(group)  // the day heading in the rail carries the date; the tile names the frame
-    : [frameCount(group.frame_count), startTime(group, true), bestFrame(group) ? `best ${bestFrame(group).name}${bestFrame(group).model_pick ? " (model's pick)" : ''}` : null].filter(Boolean).join(' · ');
+  facts.className = 'quiet burst-facts';
+  fillBurstFacts(facts, group);
   const selected = document.createElement('span');
   selected.className = 'burst-selected';
   const toggle = document.createElement('label');
@@ -1065,6 +1087,7 @@ function positionEditor(photo, record) {
       const result = await post(`/api/photos/${photo.id}/location`, { position: input.value, scope: day.checked ? 'day' : burst.checked ? 'burst' : 'frame' });
       const fix = { latitude: result.latitude, longitude: result.longitude, altitude: null, location_typed: true };
       for (const item of state.groups.flatMap(group => group.photos)) if (result.photo_ids.includes(item.id)) Object.assign(item, fix);
+      refreshBurstFacts();
       if (state.selectedId === photo.id) {
         Object.assign(state.details.photo, fix, { place: result.place, place_country: result.country });
         state.placeFocus = true;
@@ -1084,6 +1107,7 @@ async function savePlace(photo, payload) {
     const result = await post(`/api/photos/${photo.id}/place`, payload);
     const place = { place: result.name, place_country: result.country };
     for (const item of state.groups.flatMap(group => group.photos)) if (result.photo_ids.includes(item.id)) Object.assign(item, place);
+    refreshBurstFacts();
     if (state.selectedId === photo.id) {
       Object.assign(state.details.photo, place);
       state.placeFocus = true;
@@ -3541,6 +3565,7 @@ document.querySelector('#map-geotag-form').addEventListener('submit', async even
     const result = await geotag(false);  // its ticket outdates any dry run still in flight
     announce(`Placed ${plural(result.placed, 'frame')} on ${track}; ${result.out_of_span} fell outside the track.`);
     await loadMap(false);  // reloads the frames and schedules a fresh preview
+    await load();  // the contact sheet's frames and burst headers take the new fixes
   } catch (error) { announce(error.message); }
 });
 
@@ -4341,22 +4366,93 @@ async function loadExif(photoId) {
   const list = document.querySelector('#exif-fields');
   const status = document.querySelector('#exif-status');
   list.replaceChildren();
+  const editor = document.querySelector('#exif-capture-time');
+  editor.replaceChildren();
   status.textContent = photoId ? 'Reading EXIF…' : '';
   if (!photoId) return;
   try {
-    const { fields } = await request(`/api/photos/${photoId}/exif`);
+    const [{ fields }, { photo }] = await Promise.all([request(`/api/photos/${photoId}/exif`), request(`/api/photos/${photoId}`)]);
     if (requestId !== exifRequest) return;
-    list.replaceChildren(...fields.flatMap(({ label, value }) => {
+    const shown = [...fields];
+    // The file's own time is in `fields`; the catalog's differs only when the photographer typed one.
+    if (!photo.captured_at) shown.push({ label: 'Captured', value: 'No capture time' });
+    else if (photo.captured_at_typed) shown.push({ label: 'Captured (typed)', value: new Date(photo.captured_at).toLocaleString() });
+    list.replaceChildren(...shown.flatMap(({ label, value }) => {
       const term = document.createElement('dt');
       term.textContent = label;
       const detail = document.createElement('dd');
       detail.textContent = value;
       return [term, detail];
     }));
-    status.textContent = fields.length ? '' : 'No EXIF in this file.';
+    if (!photo.captured_at || photo.captured_at_typed) editor.replaceChildren(...captureTimeEditor(photo));
+    status.textContent = shown.length ? '' : 'No EXIF in this file.';
   } catch (error) {
     if (requestId === exifRequest) status.textContent = error.message;
   }
+}
+
+// A frame whose file carries no capture time takes one typed here; a typed one can be corrected, the camera's never.
+function captureTimeEditor(photo) {
+  const sample = '2026-11-26 14:30:00';
+  const editing = Boolean(photo.captured_at_typed);
+  const add = document.createElement('button');
+  add.type = 'button';
+  add.id = 'add-capture-time';
+  add.className = 'secondary';
+  add.textContent = editing ? 'Edit capture time' : 'Add capture time';
+  add.setAttribute('aria-controls', 'capture-time-form');
+  add.setAttribute('aria-expanded', 'false');
+  const form = document.createElement('form');
+  form.id = 'capture-time-form';
+  form.hidden = true;
+  const label = document.createElement('label');
+  label.htmlFor = 'capture-time-text';
+  label.textContent = 'Capture time';
+  const input = document.createElement('input');
+  input.id = 'capture-time-text';
+  input.autocomplete = 'off';
+  input.maxLength = 40;  // the server's limit
+  input.placeholder = sample;
+  input.value = editing ? photo.captured_at.replace('T', ' ') : '';
+  const hint = document.createElement('p');
+  hint.id = 'capture-time-hint';
+  hint.className = 'quiet';
+  hint.textContent = `The camera's local time, like ${sample}; seconds are optional.`;
+  input.setAttribute('aria-describedby', hint.id);
+  const actions = document.createElement('div');
+  actions.className = 'actions';
+  const save = document.createElement('button');
+  save.type = 'submit';
+  save.textContent = 'Save capture time';
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.className = 'secondary';
+  cancel.textContent = 'Cancel';
+  actions.append(save, cancel);
+  form.append(label, input, hint, actions);
+  const show = open => {
+    form.hidden = !open;
+    add.setAttribute('aria-expanded', String(open));
+    (open ? input : add).focus();
+  };
+  add.addEventListener('click', () => show(form.hidden));
+  cancel.addEventListener('click', () => show(false));
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    try {
+      await post(`/api/photos/${photo.id}/captured-at`, { captured_at: input.value });
+      announce(`Capture time ${editing ? 'changed' : 'added'}`);
+      await load();  // the frame may have joined another burst
+      if (state.selectedId === photo.id) {
+        await loadExif(photo.id);
+        document.querySelector('#add-capture-time')?.focus();
+      }
+    } catch (error) {
+      announce(error.message);  // the form stays open with what was typed
+      document.querySelector('#exif-status').textContent = error.message;
+    }
+  });
+  return [add, form];
 }
 
 // Swap between the stored preview and the camera's embedded full-size JPEG; the button names the real pixel size.

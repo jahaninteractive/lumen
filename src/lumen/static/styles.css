@@ -127,6 +127,7 @@ main { min-width: 0; overflow-anchor: none; }  /* a panel that grows above the s
 .burst-header { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin-bottom: .75rem; }
 .burst-header h3 { margin: 0; font-size: 1.05rem; }
 .burst-header .quiet { font-variant-numeric: tabular-nums; }
+.burst-missing { color: var(--danger); font-weight: 600; }
 .burst-selected { color: var(--amber); font-weight: 700; }
 .burst-selected:empty { display: none; }
 .astro-cue { color: var(--cyan); border: 1px solid var(--cyan); border-radius: 999px; padding: .1rem .5rem; font-size: .85rem; }
@@ -522,10 +523,10 @@ kbd { display: inline-block; min-width: 1.6rem; padding: 0 .35rem; border: 1px s
 #caption-controls label { margin-top: .5rem; font-weight: 700; }
 label[for="keyword-input"] { display: block; margin-bottom: .35rem; font-weight: 700; }
 #caption-controls input { padding: .5rem .6rem; color: var(--paper); background: var(--graphite); }
-#place-form label, #place-form input:not([type="checkbox"]), #position-form label, #position-form input:not([type="checkbox"]) { display: block; width: 100%; }
-#place-form label, #position-form label { margin-top: .5rem; }
-#place-form label:not(.check), #position-form label:not(.check) { font-weight: 700; }
-#place-form input:not([type="checkbox"]), #position-form input:not([type="checkbox"]) { padding: .5rem .6rem; color: var(--paper); background: var(--graphite); }
+#place-form label, #place-form input:not([type="checkbox"]), #position-form label, #position-form input:not([type="checkbox"]), #capture-time-form label, #capture-time-form input { display: block; width: 100%; }
+#place-form label, #position-form label, #capture-time-form label { margin-top: .5rem; }
+#place-form label:not(.check), #position-form label:not(.check), #capture-time-form label { font-weight: 700; }
+#place-form input:not([type="checkbox"]), #position-form input:not([type="checkbox"]), #capture-time-form input { padding: .5rem .6rem; color: var(--paper); background: var(--graphite); }
 #place-form input[type="checkbox"], #position-form input[type="checkbox"] { accent-color: var(--amber); }
 .place-radius { display: grid; grid-template-columns: auto minmax(0, 1fr) 4rem; align-items: center; gap: .5rem; }
 .place-radius label { margin: 0; }

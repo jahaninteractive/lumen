@@ -1769,6 +1769,23 @@ console.log(JSON.stringify([panel.hidden, store]));
             result.stdout.split(),
         )
 
+    def test_burst_header_says_when_a_burst_has_no_location_or_capture_time(self):
+        js = (Path(__file__).parent.parent / "src/lumen/static/app.js").read_text()
+        start = js.index("function missingFacts(")
+        script = js[start:js.index("\n}\n", start) + 3] + """
+const frame = (extra = {}) => ({ latitude: null, longitude: null, place: null, captured_at: '2026-11-24T10:00:00', ...extra });
+console.log(JSON.stringify([
+  missingFacts({ photos: [frame(), frame()] }),
+  missingFacts({ photos: [frame(), frame({ latitude: 0.5, longitude: 1 })] }),
+  missingFacts({ photos: [frame({ place: 'Hobart' })] }),
+  missingFacts({ photos: [frame({ captured_at: null })] }),
+]));
+"""
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+        self.assertEqual([["no location"], [], [], ["no location", "no capture time"]], json.loads(result.stdout))
+        self.assertEqual(2, js.count("refreshBurstFacts();"), "a saved place and a saved position both refresh the headers")
+        self.assertIn("await load();  // the contact sheet's frames and burst headers take the new fixes", js)
+
     def test_first_run_card_offers_ingest_and_import_under_the_pixel_mark(self):
         response = urllib.request.urlopen(self.base + "/static/mark.svg", timeout=3)
         self.assertEqual("image/svg+xml", response.headers["Content-Type"])
@@ -1849,6 +1866,7 @@ console.log(JSON.stringify([panel.hidden, store]));
             self.assertIn("review model Qwen3.8-27B-4bit is not loaded", body["error"])
             self.assertFalse(any(j["kind"] == "assist" and j["status"] in ("queued", "running") for j in self.get_json("/api/jobs")[1]["jobs"]))
 
+    @patch("lumen.library.is_raw", new=lambda path: True)  # the JPEGs stand in for raws
     def test_cull_route_runs_one_job_over_every_burst_with_the_review_model(self):
         from lumen.omlx import BurstCritique, DevelopAdvice
 
@@ -2112,6 +2130,7 @@ console.log(JSON.stringify([panel.hidden, store]));
             code, body = self.post_json(f"/api/groups/{group_id}/critique", {})
         self.assertEqual((400, {"error": "choose a review model for Online in Settings"}), (code, body))
 
+    @patch("lumen.library.is_raw", new=lambda path: True)  # the JPEGs stand in for raws
     def test_every_batch_route_asks(self):
         self.remote_with_three_keepers()
         group_id = self.get_json("/api/groups")[1]["groups"][0]["id"]
@@ -3856,7 +3875,9 @@ const regression = `
     assert.equal(exportOptions.hidden, false, 'EXIF still offers the export');
     await new Promise(setImmediate);
     assert.deepEqual(exifRequests, ['/api/photos/1/exif'], 'EXIF is read when its tab opens');
-    assert.deepEqual(element('#exif-fields').children.map(node => [node.tagName, node.textContent]), [['DT', 'Camera'], ['DD', 'ILCE-7CM2'], ['DT', 'ISO'], ['DD', '100']]);
+    assert.deepEqual(element('#exif-fields').children.map(node => [node.tagName, node.textContent]), [['DT', 'Camera'], ['DD', 'ILCE-7CM2'], ['DT', 'ISO'], ['DD', '100'], ['DT', 'Captured'], ['DD', 'No capture time']]);
+    assert.deepEqual(element('#exif-capture-time').children.map(node => [node.id, node.textContent || node.hidden]),
+      [['add-capture-time', 'Add capture time'], ['capture-time-form', true]], 'the fixture frame has no capture time');
     assert.equal(element('#exif-status').textContent, '');
     await key('ArrowLeft', exifTab, exifTab);
     assert.equal(developTabButton.getAttribute('aria-selected'), 'true', 'Develop sits just before EXIF');
@@ -5519,7 +5540,7 @@ const regression = `
   if (scenario === 'filtered-burst') {
     const shown = Object.assign(group(1, [1]), { frame_count: 8 });  // the Keepers filter left one of eight frames on this page
     const section = burstSection(shown, 0, shown.photos);
-    const facts = section.children[0].children.find(node => node.className === 'quiet').textContent;
+    const facts = section.children[0].children.find(node => node.className === 'quiet burst-facts').textContent;
     assert.ok(!section.classList.contains('burst-single'), 'a filtered burst is laid out by its size');
     assert.ok(facts.includes('8 frames') && facts.includes('best'), facts);
     const single = group(2, [2]);
@@ -7272,6 +7293,33 @@ vm.runInNewContext(harness + fs.readFileSync(process.argv[1], 'utf8') + regressi
                          self.post_json("/api/photos/1/place", valid))
         photo = self.get_json("/api/photos/1")[1]["photo"]
         self.assertEqual(("Our camp", "South Africa"), (photo["place"], photo["place_country"]))
+
+    def test_captured_at_route_is_strict_and_stores_a_typed_time(self):
+        photo = self.get_json("/api/photos/1")[1]["photo"]
+        self.assertEqual((None, False), (photo["captured_at"], photo["captured_at_typed"]))
+        valid = {"captured_at": "2026-11-26 14:30"}
+        for payload in ({}, valid | {"extra": 1}, {"captured_at": 5}, {"captured_at": "2026-02-30 10:00"},
+                        {"captured_at": "2026-11-26 14:30" + " " * 25}):
+            with self.subTest(payload=payload):
+                self.assertEqual(400, self.post_json("/api/photos/1/captured-at", payload)[0])
+        self.assertEqual(400, self.post_json("/api/photos/999/captured-at", valid)[0])
+        self.assertIsNone(self.get_json("/api/photos/1")[1]["photo"]["captured_at"])
+        self.assertEqual((200, {"photo_id": 1, "captured_at": "2026-11-26T14:30:00", "captured_at_typed": True}),
+                         self.post_json("/api/photos/1/captured-at", valid))
+        photo = self.get_json("/api/photos/1")[1]["photo"]
+        self.assertEqual(("2026-11-26T14:30:00", True), (photo["captured_at"], photo["captured_at_typed"]))
+        self.assertEqual(200, self.post_json("/api/photos/1/captured-at", {"captured_at": "2026-11-26 14:31"})[0],
+                         "a typed time can be corrected")
+
+    def test_the_exif_tab_offers_a_capture_time_only_where_the_file_has_none(self):
+        javascript = (Path(__file__).resolve().parents[1] / "src" / "lumen" / "static" / "app.js").read_text()
+        for text in ("add-capture-time", "'Add capture time'", "'Edit capture time'", "2026-11-26 14:30:00",
+                     "'Captured (typed)'", "'No capture time'", "/captured-at`", "capture-time-form",
+                     "label.htmlFor = 'capture-time-text'",
+                     "if (state.selectedId === photo.id) {\n        await loadExif(photo.id);",  # a step mid-save keeps its own tab
+                     "document.querySelector('#exif-status').textContent = error.message;"):  # a refusal is seen, not only spoken
+            with self.subTest(text=text):
+                self.assertIn(text, javascript)
 
     def test_location_route_validates_and_fills_a_frame_without_a_fix(self):
         valid = {"position": "33°55.2'S 18°25.2'E", "scope": "frame"}

@@ -312,6 +312,10 @@ class Catalog:
         self.connection.commit()
         return int(row["id"])
 
+    def update_captured_at(self, photo_id: int, captured_at: datetime) -> None:
+        self.connection.execute("UPDATE photos SET captured_at = ? WHERE id = ?", (captured_at.isoformat(), photo_id))
+        self.connection.commit()
+
     def update_location(self, photo_id: int, *, latitude: float | None, longitude: float | None, altitude: float | None) -> None:
         """Backfill a GPS fix read later for an otherwise unchanged file."""
         self.connection.execute("UPDATE photos SET latitude = ?, longitude = ?, altitude = ? WHERE id = ?",

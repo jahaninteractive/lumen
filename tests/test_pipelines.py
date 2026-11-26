@@ -1,3 +1,4 @@
+from datetime import datetime
 import subprocess
 import io
 import tempfile
@@ -826,6 +827,42 @@ class PipelineTests(unittest.TestCase):
                 self.assertEqual("N", image.getexif().get_ifd(34853)[1], "the camera's own fix wins")
             with Image.open(web.output) as image:
                 self.assertEqual({}, dict(image.getexif().get_ifd(34853)))
+
+    def test_export_writes_a_typed_capture_time_over_whatever_the_render_carries(self):
+        """The library hands over a time only when the photographer typed it, which means the file has none; a
+        stamp on the render is then the renderer's invention (darktable writes the staged copy's mtime)."""
+        typed = datetime(2026, 11, 26, 14, 30)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bare, dated = root / "bare.jpg", root / "dated.jpg"
+            Image.new("RGB", (80, 60), "red").save(bare, format="JPEG")
+            exif = Image.Exif(); exif[34665] = {36867: "2026:10:22 20:00:00"}
+            Image.new("RGB", (80, 60), "red").save(dated, format="JPEG", exif=exif.tobytes())
+            commands = []
+
+            def runner(command, **kwargs):
+                commands.append(command)
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            pipeline = DarktablePipeline("darktable-cli", root / "outputs")
+            stamps = {}
+            for source in (bare, dated):
+                web = pipeline.export_jpeg(source, preset="web", captured_at=typed, runner=runner)
+                self.assertTrue(web.success, web.message)
+                with Image.open(web.output) as image:
+                    stamps[source.stem] = image.getexif().get_ifd(34665).get(36867)
+                commands.clear()
+                full = pipeline.export_jpeg(source, captured_at=typed, runner=runner)  # lossless: tags go through exiftool
+                self.assertEqual((True, "lossless"), (full.success, full.settings["quality"]), full.message)
+                stamps[source.stem + "-lossless"] = [arg for arg in commands[-1] if "DateTimeOriginal" in arg]
+            undated = pipeline.export_jpeg(bare, preset="web", runner=runner)
+            with Image.open(undated.output) as image:
+                self.assertNotIn(36867, image.getexif().get_ifd(34665), "no time anywhere: none is invented")
+            kept = pipeline.export_jpeg(dated, preset="web", runner=runner)
+            with Image.open(kept.output) as image:
+                self.assertEqual("2026:10:22 20:00:00", image.getexif().get_ifd(34665)[36867], "nothing typed: the file's own")
+        self.assertEqual({"bare": "2026:11:26 14:30:00", "bare-lossless": ["-DateTimeOriginal=2026:11:26 14:30:00"],
+                          "dated": "2026:11:26 14:30:00", "dated-lossless": ["-DateTimeOriginal=2026:11:26 14:30:00"]}, stamps)
 
     def test_web_preset_resizes_to_1600_long_edge_at_quality_82_without_gps(self):
         with tempfile.TemporaryDirectory() as directory:
