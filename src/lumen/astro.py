@@ -514,7 +514,8 @@ def foreground_mask(sky: Path, ground: Path) -> Image.Image | None:
         lambda v: 255 if v > DARK_LIFT else 0)
     near = land.filter(ImageFilter.MaxFilter(2 * cells(MASK_NEAR) + 1))
     land = ImageChops.lighter(land, ImageChops.multiply(dark, near))
-    if land.histogram()[255] < FOREGROUND_MIN_GROUND * grid[0] * grid[1]:
+    inner = land.crop((border, border, grid[0] - border, grid[1] - border))  # The star-free border strip is not ground.
+    if inner.histogram()[255] < FOREGROUND_MIN_GROUND * inner.width * inner.height:
         return None
     land = land.filter(ImageFilter.MaxFilter(2 * cells(MASK_MARGIN) + 1))  # A margin wider than the smear.
     mask = ImageChops.invert(land).filter(ImageFilter.GaussianBlur(cells(MASK_FEATHER)))
