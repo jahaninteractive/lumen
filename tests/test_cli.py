@@ -1063,6 +1063,17 @@ class AstroCliTests(unittest.TestCase):
         _, payload = self.run_cli("prepare", str(self.group["id"]), "--confirm")
         self.assertEqual("tracked", payload["recipe"])
 
+    def test_prepare_takes_the_white_balance_and_foreground_flags(self):
+        unread = "No white balance could be read"
+        code, payload = self.run_cli("prepare", str(self.group["id"]), "--confirm")
+        self.assertEqual((0, False), (code, payload["foreground"]))
+        self.assertTrue(any(unread in warning for warning in payload["warnings"]))  # on by default; TIFFs have none
+        code, payload = self.run_cli("prepare", str(self.group["id"]), "--confirm", "--no-white-balance", "--foreground")
+        self.assertEqual((0, True), (code, payload["foreground"]))
+        self.assertFalse(any(unread in warning for warning in payload["warnings"]))
+        job_dir = Settings(library_dir=self.library_dir).output_dir / "astro" / str(payload["job_id"])
+        self.assertTrue((job_dir / "blend.ssf").exists())
+
     def test_run_waits_for_completion_and_status_reports_result(self):
         _, prepared = self.run_cli("prepare", str(self.group["id"]), "--confirm")
         code, finished = self.run_cli("run", str(prepared["job_id"]))

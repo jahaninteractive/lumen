@@ -2,6 +2,11 @@
 
 Deferred items with a known reason. Each entry says what, why it was deferred, and the trigger for picking it up. Keep `docs/HANDOFF.md` as the status ledger; this file only holds work nobody is doing yet.
 
+## From the 2026-12-04 astro colour and foreground work
+
+- **Hand correction of the foreground boundary.** `astro.foreground_mask` finds sky by where the stars are, so few detected stars (thin cloud, a bright sky, a long lens) can leave sky taken for ground, and nothing lets the photographer move the edge. Trigger: a real stack where the log's `foreground mask: ground covers <n>%` is visibly wrong; trace the horizon by hand on the preview, as the design's second approach.
+- **Saturated stars after white balance.** Balancing multiplies red and blue, so a star clipped in all three channels may turn magenta; clip all three to the green ceiling after balancing if it does. Not yet looked at. Trigger: magenta star cores in a balanced stack.
+
 ## From the 2026-11-24 straighten work
 
 - **Subject-aware crop candidates on a straightened frame.** `Library.crop_candidates` skips them, because the subject regions are measured on the unturned frame. Transform the regions through the turn and the `composition.straightened_box` crop instead. Trigger: the photographer misses them on a straightened frame.

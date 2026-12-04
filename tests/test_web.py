@@ -3035,7 +3035,7 @@ async function fetch(url, options = {}) {
       : exportJob('succeeded', 1, { label: 'photo-2.jpg', processed: 2, total: 2, result: { exported: 1, failed: 1, skipped: 0 }, log_tail: ['photo-2.jpg: bad render'] });
   }
   else if (url === '/api/burst-gap') { assert.equal(options.method, 'POST'); gapPosts.push(JSON.parse(options.body)); payload = { burst_gap_seconds: gapPosts.at(-1).seconds, groups: 1 }; }
-  else if (url === '/api/astro/jobs') { assert.equal(options.method, 'POST'); astroPosts.push(JSON.parse(options.body)); payload = jobPayload('queued', 0, { recipe: astroPosts.at(-1).recipe }); }
+  else if (url === '/api/astro/jobs') { assert.equal(options.method, 'POST'); astroPosts.push(JSON.parse(options.body)); payload = jobPayload('queued', 0, { recipe: astroPosts.at(-1).recipe, white_balance: astroPosts.at(-1).white_balance, foreground: astroPosts.at(-1).foreground }); }
   else if (url === '/api/astro/jobs/7/run') { assert.deepEqual(JSON.parse(options.body), {}); runs += 1; payload = jobPayload('queued', 0); }
   else if (url === '/api/astro/jobs/7/cancel') { assert.deepEqual(JSON.parse(options.body), {}); cancels += 1; payload = jobPayload('cancelled', 0.5); }
   else if (url.startsWith('/api/astro/jobs/7/debrief?place=')) { const place = url.split('=')[1]; debriefGets.push(place); payload = { place, happened: ['Frame 1 (a.ARW) trailed: ' + place + '.'], try_now: ['Exclude frame 1 and prepare again.'], next_time: { settings: place === 'ship' ? '1 s · f/2 · ISO 12800 · 40 lights' : '5 s · f/4 · ISO 6400 · 25 lights', reasons: ['Reason for ' + place + '.'] }, review: null }; }
@@ -5315,10 +5315,18 @@ const regression = `
     assert.equal(element('#astro-darks-path').textContent, '/cal/darks');
     const recipe = scenario === 'astro-recipe' ? 'untracked' : 'tracked';
     recipes.forEach(input => { input.checked = input.value === recipe; });
+    const [whiteBalance, foreground] = [element('#astro-white-balance'), element('#astro-foreground')];
+    if (scenario === 'astro-recipe') {
+      whiteBalance.checked = false; whiteBalance.listeners.change();
+      foreground.checked = true; foreground.listeners.change();
+      assert.deepEqual([stored['lumen-astro-white-balance'], stored['lumen-astro-foreground']], ['0', '1']);
+    } else { whiteBalance.checked = true; foreground.checked = false; }  // the markup's defaults; this stub has no HTML
+    const options = scenario === 'astro-recipe' ? { white_balance: false, foreground: true } : { white_balance: true, foreground: false };
     await element('#prepare-astro').listeners.click();
-    assert.deepEqual(astroPosts, [{ group_id: 1, confirmed: true, excluded_photo_ids: [3], recipe, darks: '/cal/darks', flats: null, biases: null }]);
-    assert.ok(element('#astro-summary').textContent.endsWith('Recipe: ' + recipe));
+    assert.deepEqual(astroPosts, [{ group_id: 1, confirmed: true, excluded_photo_ids: [3], recipe, ...options, darks: '/cal/darks', flats: null, biases: null }]);
+    assert.ok(element('#astro-summary').textContent.endsWith(scenario === 'astro-recipe' ? 'Recipe: untracked · Sharp foreground' : 'Recipe: tracked · Camera white balance'));
     assert.ok(recipes.every(input => input.disabled), 'a prepared job locks the recipe');
+    assert.ok(whiteBalance.disabled && foreground.disabled, 'a prepared job locks the options');
     assert.ok(element('#astro-warnings').children[0].textContent.startsWith('Warning: No flat frames'));
     assert.ok(element('#astro-summary').textContent.includes('2 lights'));
     assert.ok(pathsText().includes('/managed/outputs/astro/7/manifest.json'));
@@ -7137,6 +7145,11 @@ vm.runInNewContext(harness + fs.readFileSync(process.argv[1], 'utf8') + regressi
         self.assertEqual([("radio", "tracked"), ("radio", "untracked")], [(node["attrs"].get("type"), node["attrs"].get("value")) for node in radios])
         self.assertTrue(all(by_id["astro-recipe"] in node["parents"] for node in radios))
         self.assertIn("checked", radios[0]["attrs"])
+        options = [by_id["astro-white-balance"], by_id["astro-foreground"]]
+        self.assertEqual("fieldset", by_id["astro-options"]["tag"])
+        self.assertTrue(all(node["attrs"].get("type") == "checkbox" and by_id["astro-options"] in node["parents"]
+                            and any(parent["tag"] == "label" for parent in node["parents"]) for node in options))
+        self.assertEqual([True, False], ["checked" in node["attrs"] for node in options])
         place = by_id["astro-place"]
         self.assertEqual("select", place["tag"])
         self.assertEqual(["dark_site", "city", "ship", "handheld"], [node["attrs"].get("value") for node in parser.nodes if place in node["parents"] and node["tag"] == "option"])
@@ -7756,6 +7769,23 @@ class AstroWebTests(unittest.TestCase):
         self.assert_safe(payload)
         code, payload = self.prepare()
         self.assertEqual((201, "tracked"), (code, payload["recipe"]))
+
+    def test_prepare_forwards_white_balance_and_foreground_with_their_defaults(self):
+        unread = "No white balance could be read"
+        code, payload = self.prepare()  # white balance on by default; these TIFF lights have none to read
+        self.assertEqual((201, False), (code, payload["foreground"]))
+        self.assertTrue(any(unread in warning for warning in payload["warnings"]))
+        code, payload = self.prepare(white_balance=False, foreground=True)
+        self.assertEqual((201, True, False), (code, payload["foreground"], payload["white_balance"]))
+        self.assertFalse(any(unread in warning for warning in payload["warnings"]))
+        self.assertTrue((self.settings.output_dir / "astro" / str(payload["job_id"]) / "blend.ssf").exists())
+        self.assert_safe(payload)
+        for key in ("white_balance", "foreground"):
+            for value in ("true", 1, None):
+                with self.subTest(key=key, value=value):
+                    code, body = self.prepare(**{key: value})
+                    self.assertEqual((400, {"error": f"{key} must be true or false"}), (code, body))
+        self.assertEqual(400, self.prepare(white_balance=True, colour=True)[0])
 
     def test_run_then_poll_reports_progress_log_tail_and_result_artifact(self):
         code, prepared = self.prepare()

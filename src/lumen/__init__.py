@@ -1,4 +1,4 @@
 """Lumen: a local, non-destructive RAW photography manager."""
 
-__version__ = "0.10.1"
+__version__ = "0.11.0"
 

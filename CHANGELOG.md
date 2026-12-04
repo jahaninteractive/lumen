@@ -5,6 +5,10 @@ Versions follow `MAJOR.MINOR.PATCH`. The version lives in
 UI, in `lumen --version`, and as `version` in `lumen doctor --json` and
 `GET /api/status`.
 
+## 0.11.0 (2026-12-04)
+
+- The Astro tab has two new options beside Recipe, remembered between visits. **Camera white balance** (on by default) applies the white balance set on the camera to the stack, so stars and sky are no longer green; a light it cannot be read from (a FITS or TIFF light, a monochrome DNG) stacks unbalanced as before, with a warning. **Sharp foreground** (off by default, for tripod shots) stacks the ground separately without aligning it and blends it under the star-aligned sky, so a lighthouse or a tree stays sharp instead of smearing. The CLI takes `lumen astro prepare --no-white-balance` and `--foreground`.
+
 ## 0.10.1 (2026-11-25)
 
 - A burst's header on the contact sheet now says **no location** when none of its frames has a GPS fix or a place name, and **no capture time** when a frame has none, in red, so you know before the map, a day filter or an export comes up short; the note goes as soon as a place or position is added.

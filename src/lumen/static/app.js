@@ -2462,7 +2462,7 @@ function setAstroJob(job) {
   const percent = Math.round((job.progress || 0) * 100);
   progress.value = percent;
   progress.setAttribute('aria-valuetext', `${percent}% complete`);
-  document.querySelector('#astro-summary').textContent = `Job ${job.job_id} · ${job.lights} lights, ${job.excluded_lights} excluded · ${job.darks} darks · ${job.flats} flats · ${job.biases} biases${job.recipe ? ` · Recipe: ${job.recipe}` : ''}`;
+  document.querySelector('#astro-summary').textContent = `Job ${job.job_id} · ${job.lights} lights, ${job.excluded_lights} excluded · ${job.darks} darks · ${job.flats} flats · ${job.biases} biases${job.recipe ? ` · Recipe: ${job.recipe}` : ''}${job.white_balance ? ' · Camera white balance' : ''}${job.foreground ? ' · Sharp foreground' : ''}`;
   const warnings = document.querySelector('#astro-warnings');
   warnings.replaceChildren();
   job.warnings.forEach(text => {
@@ -2518,6 +2518,13 @@ const ASTRO_RAN = ['succeeded', 'failed'];
 const astroPlace = document.querySelector('#astro-place');
 try { const saved = localStorage.getItem('lumen-astro-place'); if (saved) astroPlace.value = saved; } catch { /* per-visit only */ }
 if (!astroPlace.value) astroPlace.value = 'dark_site';  // an unknown remembered place leaves a native select empty
+// Tick boxes remembered as '1'/'0'; first visit: white balance on, foreground off (as the markup ships them).
+const ASTRO_OPTIONS = [['#astro-white-balance', 'lumen-astro-white-balance'], ['#astro-foreground', 'lumen-astro-foreground']];
+ASTRO_OPTIONS.forEach(([selector, key]) => {
+  const input = document.querySelector(selector);
+  try { const saved = localStorage.getItem(key); if (saved === '1' || saved === '0') input.checked = saved === '1'; } catch { /* per-visit only */ }
+  input.addEventListener('change', () => { try { localStorage.setItem(key, input.checked ? '1' : '0'); } catch { /* per-visit only */ } });
+});
 
 function fillList(selector, items) {
   document.querySelector(selector).replaceChildren(...items.map(text => {
@@ -2586,7 +2593,9 @@ async function astroAction(label, action) {
 document.querySelector('#prepare-astro').addEventListener('click', () => astroAction('Prepare stack', async () => {
   const { excluded } = astroLights();
   const recipe = document.querySelector('input[name="astro-recipe"]:checked').value;
-  setAstroJob(await post('/api/astro/jobs', { group_id: state.selectedGroupId, confirmed: true, excluded_photo_ids: excluded, recipe, ...state.astro.folders }));
+  const white_balance = document.querySelector('#astro-white-balance').checked;
+  const foreground = document.querySelector('#astro-foreground').checked;
+  setAstroJob(await post('/api/astro/jobs', { group_id: state.selectedGroupId, confirmed: true, excluded_photo_ids: excluded, recipe, white_balance, foreground, ...state.astro.folders }));
 }));
 document.querySelector('#run-astro').addEventListener('click', () => astroAction('Run stack', async () => {
   watchJob(await post(`/api/astro/jobs/${state.astro.job.job_id}/run`));  // queued until the worker flips the row; polling starts now
@@ -2695,7 +2704,7 @@ function updateWorkflow() {
   document.querySelector('#exclude-flagged').textContent = `Exclude flagged lights (${flagged})`;
   document.querySelector('#exclude-flagged').disabled = activeJob || !flagged;
   document.querySelector('#astro-confirm').disabled = activeJob;
-  document.querySelectorAll('input[name="astro-recipe"]').forEach(input => { input.disabled = activeJob; });
+  [...document.querySelectorAll('input[name="astro-recipe"]'), ...ASTRO_OPTIONS.map(([selector]) => document.querySelector(selector))].forEach(input => { input.disabled = activeJob; });
   document.querySelector('#cancel-astro').disabled = state.acting || !activeJob;
   // One button: Cancel while the job runs, Clear (hides the strip) once it has ended.
   const jobButton = document.querySelector('#cancel-job');

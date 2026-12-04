@@ -1168,10 +1168,41 @@ working directory.
    warning but never block the stack (Siril 1.4 cannot build a sequence from one
    frame). Warnings always start with the word *Warning*, so they do not rely on
    colour.
+
+   **Darks** are taken with the lens cap on, at the lights' exposure and ISO.
+
+   **Flats** are taken of an evenly lit target at the lights' aperture and
+   focus.
+
+   **Biases** are taken with the lens cap on, at the fastest shutter speed.
+
 3. Choose a **Recipe**: **Tracked** (global star alignment, the default) or
    **Untracked wide-field** (two-pass alignment that keeps only the area common
    to every frame, for untracked tripod shots). The CLI takes
    `--recipe tracked|untracked`.
+
+   Under **Options**, two tick boxes the browser remembers:
+   - **Camera white balance** (ticked at first): the stack gets the white
+     balance you set on the camera, read from the first light, so stars and
+     sky are not green. A light with none to read (a FITS or TIFF light, a
+     monochrome DNG) stacks unbalanced, with the warning "No white balance
+     could be read from <name>; colour was left unbalanced." The CLI takes
+     `--no-white-balance` to turn it off.
+   - **Sharp foreground (stacks the ground separately; for tripod shots)**
+     (not ticked at first): the frames are also stacked without alignment, so
+     the ground stays sharp, and Lumen finds where the stars are to blend that
+     ground under the star-aligned sky. A band of sky hugging the ground comes
+     from the unaligned stack, so its stars are faint trails or missing. The
+     mask finds sky by its stars, so a frame with few detected stars (thin
+     cloud, a bright sky, a long lens) can have sky taken for ground, which
+     shows as trailed or missing stars there; the log's
+     `foreground mask: ground covers <n>% of the frame` line is the first thing
+     to check, and the remedy is to stack again with Sharp foreground off. A
+     set with no ground is left as the aligned stack ("No ground was found;
+     the stack was left as it was."). A foreground stack keeps the full frame,
+     so the Untracked recipe's uneven edge strip is not cropped away; crop it
+     yourself. The stack takes about two and a half times as long. The CLI
+     takes `--foreground`.
 4. Choose **Where you shot**: Dark site, City or light pollution, Ship or
    boat, or Handheld. It changes only the debrief's advice (ship and handheld cap the
    exposure and suggest the Untracked recipe), never the stack, and the browser
@@ -1184,7 +1215,8 @@ working directory.
    is queued or running. **Cancel stack** stops only this job's Siril process and
    can never produce a result.
 7. On success the job folder holds the linear 16-bit RGB TIFF (star-aligned,
-   sigma rejection, `-rgb_equal`) and `preview.jpg`, Siril's auto-stretch of
+   sigma rejection, `-rgb_equal` unless camera white balance was applied)
+   and `preview.jpg`, Siril's auto-stretch of
    it. Both carry the first light's EXIF and maker notes and are named from
    the EXIF, for example
    `2026-10-18_2129_ILCE-7CM2_28mm_f4_4x15s_ISO3200.tif` (date, time, camera,

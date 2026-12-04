@@ -1323,7 +1323,8 @@ def make_server(settings: Settings, host: str = "127.0.0.1", port: int = 8765) -
                 self._send_json({"error": message}, status=HTTPStatus.BAD_REQUEST)
 
         def _prepare_astro(self, payload: dict) -> dict:
-            allowed = {"group_id", "confirmed", "excluded_photo_ids", "darks", "flats", "biases", "recipe"}
+            allowed = {"group_id", "confirmed", "excluded_photo_ids", "darks", "flats", "biases", "recipe",
+                       "white_balance", "foreground"}
             if payload.keys() - allowed:
                 raise ValueError("unexpected astro fields")
             if payload.get("confirmed") is not True:
@@ -1342,9 +1343,13 @@ def make_server(settings: Settings, host: str = "127.0.0.1", port: int = 8765) -
             recipe = payload.get("recipe", "tracked")
             if type(recipe) is not str or recipe not in RECIPES:
                 raise ValueError("unknown recipe")
+            options = {key: payload.get(key, default) for key, default in (("white_balance", True), ("foreground", False))}
+            for key, value in options.items():
+                if type(value) is not bool:
+                    raise ValueError(f"{key} must be true or false")
             with Library(settings) as library:
                 job = library.prepare_astro_job(payload["group_id"], confirmed=True, excluded_photo_ids=excluded,
-                                                recipe=recipe, **folders)
+                                                recipe=recipe, **options, **folders)
                 return library.job_status(job.id)
 
         def _trusted_mutation(self) -> bool:

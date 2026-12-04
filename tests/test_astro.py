@@ -797,6 +797,22 @@ class AstroJobTests(unittest.TestCase):
         self.assertEqual(["cancelled"], [job.status for job in jobs])
         self.assertEqual("pending", jobs[0].manifest_path)
 
+    def test_prepare_passes_both_options_through_and_reports_them(self):
+        from lumen import library as library_module
+
+        def balanced(**options):
+            return prepare_siril_job(**options, wb_reader=lambda path: (2.0, 1.5, 512.0))
+
+        self.assertEqual((False, False), tuple(self.library.job_status(self.prepare().id)[key] for key in ("white_balance", "foreground")))
+        with patch.object(library_module, "prepare_siril_job", side_effect=balanced):
+            job = self.prepare(white_balance=True, foreground=True)
+        status = self.library.job_status(job.id)
+        self.assertEqual((True, True), (status["white_balance"], status["foreground"]))
+        self.assertTrue((self.settings.output_dir / "astro" / str(job.id) / "blend.ssf").exists())
+        unread = self.library.job_status(self.prepare(white_balance=True).id)  # no exiftool: nothing to balance with
+        self.assertEqual((False, False), (unread["white_balance"], unread["foreground"]))
+        self.assertTrue(any("No white balance could be read" in warning for warning in unread["warnings"]))
+
     def test_prepare_refuses_lights_changed_since_import(self):
         self.lights[0].write_bytes(self.lights[0].read_bytes() + b"!")
         with self.assertRaisesRegex(ValueError, "since import"):
