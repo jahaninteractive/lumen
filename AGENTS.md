@@ -91,6 +91,8 @@ Focused tests use `uv run python -W error -m unittest tests.test_<module> -v`.
 - Gallery journey plan (built in the site's repo, not committed there; the photographer checks first): `docs/superpowers/plans/2026-11-25-gallery-journey.md`
 - Approved design: `docs/superpowers/specs/2026-12-04-astro-colour-foreground-design.md`
 - Astro colour and foreground plan (built on branch `astro-colour-foreground`; the by-hand stacks from the Astro tab are open, see `docs/HANDOFF.md`): `docs/superpowers/plans/2026-12-04-astro-colour-foreground.md`
+- Design (approved, two planning changes awaiting the photographer): `docs/superpowers/specs/2026-12-04-astro-stack-in-catalog-design.md`
+- Astro stack in the catalog plan (not started): `docs/superpowers/plans/2026-12-04-astro-stack-in-catalog.md`
 
 `GET /api/status` carries `stale`: reasons the running server no longer matches the tree, shown first in `#system-status` and marked `data-stale`. `diagnostics.source_digest()` hashes the package's `*.py` at import and again per request, so an edit after startup is caught while a `git checkout` that only touches mtimes is not; the Swift helper is compared by mtime against its source. The reasons reach the browser, so they name no absolute paths. This exists because static files are served from disk on every request while the Python stays as imported, which makes a stale server look current and fail as whatever validation error fires first.
 
