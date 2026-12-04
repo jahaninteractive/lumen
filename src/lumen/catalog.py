@@ -627,6 +627,10 @@ class Catalog:
         row = self.connection.execute("SELECT * FROM photos WHERE path = ?", (path,)).fetchone()
         return self._photo_from_row(row) if row else None
 
+    def repoint_photo(self, photo_id: int, path: str) -> None:
+        self.connection.execute("UPDATE photos SET path = ? WHERE id = ?", (path, photo_id))
+        self.connection.commit()
+
     def save_artifact(
         self,
         photo_id: int | None,

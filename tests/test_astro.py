@@ -695,9 +695,9 @@ if scenario == "hang":
 print("log: Running command: savetif", flush=True)
 if scenario == "stacked_two":
     print("log: 2 images have been stacked", flush=True)
-if scenario in ("success", "stacked_two"):
+if scenario in ("success", "stacked_two", "bright"):
     Image.new("I;16", (8, 6)).save("result.tif")
-    Image.new("RGB", (8, 6)).save("preview.jpg")
+    Image.new("RGB", (8, 6), (200, 200, 200) if scenario == "bright" else 0).save("preview.jpg")
 elif scenario == "eight_bit":
     Image.new("RGB", (8, 6)).save("result.tif")
 elif scenario == "nonzero":
@@ -748,6 +748,8 @@ class AstroJobTests(unittest.TestCase):
 
     def fake_popen(self, command, **kwargs):
         import sys
+        if command[0] != SIRIL.executable:  # the stack's import reads its JPEG with exiftool
+            return self.real_popen(command, **kwargs)
         self.launches.append(list(command))
         return self.real_popen([sys.executable, "-c", FAKE_SIRIL, self.scenario], **kwargs)
 
@@ -1103,6 +1105,136 @@ class AstroJobTests(unittest.TestCase):
         self.assertTrue(self.library.cancel_job(job.id))
         with self.assertRaises(ValueError):
             self.library.cancel_job(job.id + 100)
+
+    def stack(self, **options):
+        job = self.prepare(**options)
+        self.assertEqual("succeeded", self.run_and_wait(job.id).status)
+        artifact = next(item for item in self.library.catalog.list_artifacts() if item.settings["job_id"] == job.id)
+        return job, Path(artifact.path).parent / artifact.settings["preview"]
+
+    def lights_group(self):
+        return self.library.catalog.get_photo(self.photo_ids[0]).group_id
+
+    def test_a_finished_stack_is_catalogued_alone_beside_its_lights(self):
+        lights_before = self.library.catalog.group_photo_ids(self.lights_group())
+        triage_before = len(self.library.astro_triage(self.lights_group())["lights"])
+        job, jpeg = self.stack()
+        frame = self.library.catalog.photo_by_path(str(jpeg))
+        self.assertIsNotNone(frame)
+        self.assertEqual("JPG", frame.format)
+        self.assertEqual([frame.id], self.library.catalog.group_photo_ids(frame.group_id))
+        self.assertEqual(lights_before, self.library.catalog.group_photo_ids(self.lights_group()))
+        self.assertEqual([{"job_id": job.id}], [event.details for event in self.library.catalog.events_for(frame.id)
+                                                if event.kind == "stack_catalogued"])
+        self.assertEqual(triage_before, len(self.library.astro_triage(self.lights_group())["lights"]))
+        self.assertTrue(jpeg.is_file() and jpeg.with_suffix(".tif").is_file())
+        self.assertIsNone(self.library.catalog.photo_by_path(str(jpeg.with_suffix(".tif"))))
+
+    def test_catalogue_stack_is_idempotent(self):
+        job, _ = self.stack()
+        count = len(self.library.catalog.list_photos())
+        first = self.library.catalogue_stack(job.id)
+        self.assertEqual(first, self.library.catalogue_stack(job.id))
+        self.assertEqual(count, len(self.library.catalog.list_photos()))
+
+    def test_a_restack_of_the_same_lights_keeps_the_frame_and_its_tags(self):
+        from datetime import datetime, timezone
+        from lumen.domain import CropRect, PhotoEdit
+        first, _ = self.stack()
+        frame_id = self.library.catalogue_stack(first.id)
+        self.library.catalog.save_tags(frame_id, {"subjects": ["milky way"]}, "fast-model")
+        self.library.set_caption(frame_id, caption="The core over the lighthouse", alt_text=None)
+        self.library.catalog.save_crop(PhotoEdit(
+            photo_id=frame_id, candidate_id="crop-manual", rect=CropRect(0.1, 0.1, 0.5, 0.5), aspect="1:1",
+            source_width=8, source_height=6, author="manual", rationale="tight", selected_at=datetime.now(timezone.utc)))
+        tags = self.library.catalog.get_tags(frame_id)["data"]
+        count = len(self.library.catalog.list_photos())
+        self.scenario = "bright"  # the new stack's bytes differ, as a real restack's would
+        second, jpeg = self.stack()
+        self.assertEqual(frame_id, self.library.catalogue_stack(second.id))
+        frame = self.library.catalog.get_photo(frame_id)
+        self.assertEqual(str(jpeg), frame.path)
+        self.assertEqual(tags, self.library.catalog.get_tags(frame_id)["data"])
+        self.assertEqual("The core over the lighthouse", tags["caption"])
+        self.assertEqual(count, len(self.library.catalog.list_photos()))
+        self.assertIsNone(self.library.catalog.get_crop(frame_id))
+        kinds = [event.kind for event in self.library.catalog.events_for(frame_id)]
+        self.assertIn("crop_invalidated_source_replaced", kinds)
+        self.assertEqual(2, kinds.count("stack_catalogued"))
+
+    def test_a_stack_of_other_lights_is_a_second_frame(self):
+        first, _ = self.stack()
+        second, _ = self.stack(excluded_photo_ids=[self.photo_ids[2]])
+        self.assertNotEqual(self.library.catalogue_stack(first.id), self.library.catalogue_stack(second.id))
+
+    def test_the_stack_takes_a_typed_position_and_place_from_its_first_light(self):
+        self.library.set_location(self.photo_ids[0], "-33.5, 151.25", scope="frame")
+        self.library.set_place(self.photo_ids[0], "Smoky Cape", "Australia", scope="frame", remember=False)
+        light = self.library.catalog.get_photo(self.photo_ids[0])
+        _, jpeg = self.stack()
+        frame = self.library.catalog.photo_by_path(str(jpeg))
+        self.assertEqual((light.latitude, light.longitude, light.place, light.place_country),
+                         (frame.latitude, frame.longitude, frame.place, frame.place_country))
+        self.scenario = "bright"  # a restack re-reads the file, which has no fix; the typed one comes back
+        _, jpeg = self.stack()
+        restacked = self.library.catalog.photo_by_path(str(jpeg))
+        self.assertEqual((frame.id, light.latitude, light.longitude, light.place),
+                         (restacked.id, restacked.latitude, restacked.longitude, restacked.place))
+        self.scenario = "success"
+        from lumen import library as library_module
+        real = library_module.read_metadata
+
+        def fixed(path):
+            return real(path) | ({"latitude": -30.0, "longitude": 153.0} if path.suffix == ".jpg" else {})
+        with patch.object(library_module, "read_metadata", side_effect=fixed):
+            _, jpeg = self.stack(excluded_photo_ids=[self.photo_ids[2]])
+        frame = self.library.catalog.photo_by_path(str(jpeg))
+        self.assertEqual((-30.0, 153.0), (frame.latitude, frame.longitude))
+
+    def test_a_stack_whose_lights_left_the_catalog_is_still_catalogued(self):
+        job = self.prepare()
+        self.library.remove_group(self.group["id"])
+        self.assertEqual("succeeded", self.run_and_wait(job.id).status)
+        [artifact] = self.library.catalog.list_artifacts()
+        jpeg = Path(artifact.path).parent / artifact.settings["preview"]
+        self.assertEqual(self.library.catalog.photo_by_path(str(jpeg)).id, self.library.catalogue_stack(job.id))
+        self.assertEqual(1, len(self.library.catalog.list_photos()))
+
+    def test_a_missing_jpeg_is_refused(self):
+        with patch("lumen.library.Library.catalogue_stack"):  # the job's own call is not under test here
+            job, jpeg = self.stack()
+        jpeg.unlink()
+        count = len(self.library.catalog.list_photos())
+        with self.assertRaises(ValueError) as caught:
+            self.library.catalogue_stack(job.id)
+        self.assertEqual("this stack has no JPEG to open", str(caught.exception))
+        self.assertEqual(count, len(self.library.catalog.list_photos()))
+        for unknown in (job.id + 100, self.library.catalog.create_job(kind="export", manifest_path="/x/m.json", log_path="/x/l.log").id):
+            with self.assertRaises(LookupError):
+                self.library.catalogue_stack(unknown)
+
+    def test_a_catalogue_failure_does_not_fail_the_stack(self):
+        with patch("lumen.library.Library._import_one", side_effect=RuntimeError("disk full at /Volumes/Secret/x.jpg")):
+            job, jpeg = self.stack()
+        log = Path(job.log_path).read_text(encoding="utf-8")
+        self.assertIn("lumen: could not add the stack to the catalog: disk full at <path>", log)
+        self.assertNotIn("/Volumes/Secret", log)
+        self.assertIsNone(self.library.catalog.photo_by_path(str(jpeg)))
+        self.assertEqual(self.library.catalogue_stack(job.id), self.library.catalog.photo_by_path(str(jpeg)).id)
+
+    def test_a_catalogue_cut_short_after_the_import_is_finished_on_the_next_call(self):
+        with patch("lumen.library.Library._regroup_and_write_sidecars", side_effect=OSError("disk full")):
+            job, jpeg = self.stack()
+        self.assertIsNotNone(self.library.catalog.photo_by_path(str(jpeg)))
+        frame_id = self.library.catalogue_stack(job.id)
+        self.assertEqual([frame_id], self.library.catalog.group_photo_ids(self.library.catalog.get_photo(frame_id).group_id))
+
+    def test_removing_the_stack_frame_keeps_the_jpeg(self):
+        _, jpeg = self.stack()
+        frame = self.library.catalog.photo_by_path(str(jpeg))
+        self.library.remove_group(frame.group_id)
+        self.assertIsNone(self.library.catalog.photo_by_path(str(jpeg)))
+        self.assertTrue(jpeg.is_file() and jpeg.with_suffix(".tif").is_file())
 
     def test_run_rejects_non_astro_or_tampered_jobs(self):
         job = self.prepare()

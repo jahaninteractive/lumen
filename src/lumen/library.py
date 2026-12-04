@@ -2522,6 +2522,12 @@ class Library:
             execution = execute_job(context, manifest, output_root=self.settings.output_dir, timeout_seconds=timeout_seconds)
             if execution is not None:
                 self._record_astro_result(context, job_id, manifest, execution)
+                if not context.cancelled:
+                    try:  # A stack that fails to catalogue still succeeded; Open in Review tries again.
+                        with Library(self.settings, job_runner=runner) as worker:
+                            worker.catalogue_stack(job_id)
+                    except Exception as error:
+                        self._log_job(job, f"lumen: could not add the stack to the catalog: {error}")
 
         runner.submit(job_id, work)
         return job
@@ -2563,6 +2569,47 @@ class Library:
                         if artifact.kind == "astro_tiff" and artifact.settings.get("job_id") == job_id
                         and (name := _astro_preview_name(artifact))), None)
         return preview if preview is not None and preview.is_file() else None
+
+    @_coordinated
+    def catalogue_stack(self, job_id: int) -> int:
+        """The finished stack's JPEG as a frame in a burst of its own, catalogued where it lies; a restack of the same
+        lights re-points that stack's frame, keeping its tags and caption. Returns the frame's photo id."""
+        try:
+            job = self.catalog.get_job(job_id)
+        except ValueError:
+            raise LookupError("astro job is unavailable") from None
+        if job.kind != "astro":
+            raise LookupError("astro job is unavailable")
+        stacks = [artifact for artifact in self.catalog.list_artifacts() if artifact.kind == "astro_tiff"]
+        artifact = next((item for item in stacks if item.settings.get("job_id") == job_id), None)
+        name = artifact and _astro_preview_name(artifact)
+        jpeg = Path(artifact.path).parent / name if name else None
+        if jpeg is None or not jpeg.is_file():
+            raise ValueError("this stack has no JPEG to open")
+        existing = self.catalog.photo_by_path(str(jpeg))
+        if existing and any(event.kind == "stack_catalogued" and event.details.get("job_id") == job_id
+                            for event in self.catalog.events_for(existing.id)):
+            return existing.id  # The event is written last, so a run cut short part way is finished on the next call.
+        lights = artifact.settings.get("light_fingerprints")
+        earlier = next((photo for item in sorted(stacks, key=lambda item: item.id, reverse=True)
+                        if item.id != artifact.id and item.settings.get("light_fingerprints") == lights
+                        and (older := _astro_preview_name(item))
+                        and (photo := self.catalog.photo_by_path(str(Path(item.path).parent / older)))), None)
+        if earlier:
+            self.catalog.repoint_photo(earlier.id, str(jpeg))
+        photo_id = self._import_one(jpeg, keep_tags=True)
+        if not earlier:
+            self.catalog.set_merged_into([(photo_id, Catalog.SPLIT_KEY)])
+        # Also on a restack: the re-import read the new file, which drops a typed fix the file never carried.
+        light = next((photo for light_id in artifact.settings.get("light_photo_ids", [])
+                      if (photo := self.catalog.get_photo(light_id))), None)
+        if light and self.catalog.get_photo(photo_id).latitude is None and light.latitude is not None:
+            self.set_location(photo_id, f"{light.latitude}, {light.longitude}", scope="frame")
+        if light and not self.catalog.get_photo(photo_id).place and light.place:
+            self.set_place(photo_id, light.place, light.place_country or "", scope="frame", remember=False)
+        self._regroup_and_write_sidecars()
+        self.catalog.append_event(photo_id, "stack_catalogued", {"job_id": job_id})
+        return photo_id
 
     def review_astro_stack(self, job_id: int, tagger, *, place: str) -> StackReview:
         """Advisory: the review model's notes on the stacked preview, with the rules' debrief as its context."""
@@ -2991,7 +3038,8 @@ class Library:
             key = None
         self.catalog.set_merged_into([(photo_id, key)])
 
-    def _import_one(self, source: Path, fingerprint: str | None = None, *, job_id: int | None = None) -> int:
+    def _import_one(self, source: Path, fingerprint: str | None = None, *, job_id: int | None = None,
+                    keep_tags: bool = False) -> int:
         fingerprint = fingerprint or fingerprint_file(source)
         previous = self.catalog.photo_by_path(str(source))
         metadata = read_metadata(source)
@@ -3018,7 +3066,8 @@ class Library:
             altitude=metadata.get("altitude"),
         )
         if previous and previous.fingerprint != fingerprint:
-            self.catalog.clear_tags(previous.id)
+            if not keep_tags:
+                self.catalog.clear_tags(previous.id)
             self.catalog.invalidate_crop(previous.id, previous.fingerprint, fingerprint)
         photo_id = self.catalog.upsert_photo(photo)
         self._resolve_place(photo_id, photo.latitude, photo.longitude)
