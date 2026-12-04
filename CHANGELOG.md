@@ -5,6 +5,10 @@ Versions follow `MAJOR.MINOR.PATCH`. The version lives in
 UI, in `lumen --version`, and as `version` in `lumen doctor --json` and
 `GET /api/status`.
 
+## 0.12.0 (2026-12-04)
+
+- A finished astro stack's JPEG is now a frame in the catalog, in a burst of its own beside its lights, so it can be tagged, captioned, placed, found on the map and exported like any other frame; the TIFF stays in the job folder. The Astro tab's **Open in Review** button shows it, adding it first if it is not there yet (a stack made before this version). Stacking the same lights again replaces the picture and keeps its tags and caption.
+
 ## 0.11.0 (2026-12-04)
 
 - The Astro tab has two new options beside Recipe, remembered between visits. **Camera white balance** (on by default) applies the white balance set on the camera to the stack, so stars and sky are no longer green; a light it cannot be read from (a FITS or TIFF light, a monochrome DNG) stacks unbalanced as before, with a warning. **Sharp foreground** (off by default, for tripod shots) stacks the ground separately without aligning it and blends it under the star-aligned sky, so a lighthouse or a tree stays sharp instead of smearing. The CLI takes `lumen astro prepare --no-white-balance` and `--foreground`.

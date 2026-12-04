@@ -2695,6 +2695,7 @@ const triagePayload = () => ({ group_id: 1, astro_cue: scenario === 'astro-triag
 const astroPosts = [];
 const debriefGets = [];
 const reviewPosts = [];
+const cataloguePosts = [];
 let polls = 0;
 let cancels = 0;
 let runs = 0;
@@ -3040,6 +3041,7 @@ async function fetch(url, options = {}) {
   else if (url === '/api/astro/jobs/7/cancel') { assert.deepEqual(JSON.parse(options.body), {}); cancels += 1; payload = jobPayload('cancelled', 0.5); }
   else if (url.startsWith('/api/astro/jobs/7/debrief?place=')) { const place = url.split('=')[1]; debriefGets.push(place); payload = { place, happened: ['Frame 1 (a.ARW) trailed: ' + place + '.'], try_now: ['Exclude frame 1 and prepare again.'], next_time: { settings: place === 'ship' ? '1 s · f/2 · ISO 12800 · 40 lights' : '5 s · f/4 · ISO 6400 · 25 lights', reasons: ['Reason for ' + place + '.'] }, review: null }; }
   else if (url === '/api/astro/jobs/7/review') { assert.equal(options.method, 'POST'); reviewPosts.push(JSON.parse(options.body)); payload = { notes: ['Thin cloud low on the left.', 'The horizon tilts.'] }; }
+  else if (url === '/api/astro/jobs/7/catalogue') { assert.equal(options.method, 'POST'); cataloguePosts.push(JSON.parse(options.body)); payload = { photo_id: 2 }; }
   else if (url === '/api/astro/jobs/7/reveal') { assert.deepEqual(JSON.parse(options.body), {}); payload = { path: '/managed/outputs/astro/7' }; }
   else if (url === '/api/astro/jobs/7' || url === '/api/jobs/7') {
     polls += 1;
@@ -5338,6 +5340,7 @@ const regression = `
     assert.equal(element('#browse-astro-darks').disabled, true);
     assert.ok(element('#astro-status').textContent.includes('Cancel this stack to change'));
     if (scenario === 'astro-debrief') assert.equal(element('#astro-debrief').hidden, true, 'a queued job shows no debrief');
+    if (scenario === 'astro-open') assert.equal(element('#open-astro').disabled, true, 'a queued job has no stack to open');
     await element('#run-astro').listeners.click();
     assert.equal(runs, 1);
     assert.equal(state.astro.job.status, 'queued', 'the server answers run with the still-queued row');
@@ -5377,6 +5380,17 @@ const regression = `
         assert.equal(element('#astro-progress').value, 100);
         await element('#reveal-astro').listeners.click();
         assert.ok(element('#astro-status').textContent.includes('/managed/outputs/astro/7'));
+        if (scenario === 'astro-open') {
+          const open = element('#open-astro');
+          assert.equal(open.disabled, false, 'a finished stack with a JPEG can be opened');
+          await open.listeners.click();
+          assert.deepEqual(cataloguePosts, [{}]);
+          assert.equal(lastGroupsUrl, '/api/groups?' + new URLSearchParams({ ids: '2', show_rejected: '1' }));
+          assert.equal(element('#review-tab').getAttribute('aria-selected'), 'true');
+          assert.equal(state.focusedId, 2);
+          assert.equal(Number(document.activeElement?.dataset?.id), 2, 'focus lands on the stack frame');
+          assert.equal(element('#announcer').textContent, 'Stack opened in Review');
+        }
         if (scenario === 'astro-debrief') {
           const texts = selector => element(selector).children.map(child => child.textContent);
           assert.equal(stored['lumen-astro-job'], '7', 'a finished stack is remembered for the next visit');
@@ -6976,7 +6990,7 @@ vm.runInNewContext(harness + fs.readFileSync(process.argv[1], 'utf8') + regressi
         self.assertRegex(styles, r"select:focus-visible")
 
     def test_javascript_astro_tab_confirms_includes_polls_and_retains_failure_context(self):
-        for scenario in ("astro", "astro-fail", "astro-cancel", "astro-resume", "astro-recipe", "astro-debrief", "astro-resume-done"):
+        for scenario in ("astro", "astro-fail", "astro-cancel", "astro-resume", "astro-recipe", "astro-debrief", "astro-resume-done", "astro-open"):
             with self.subTest(scenario=scenario):
                 self.run_javascript_cleanup_regression(scenario)
 
@@ -7156,6 +7170,7 @@ vm.runInNewContext(harness + fs.readFileSync(process.argv[1], 'utf8') + regressi
         self.assertTrue(any(node["tag"] == "label" and node["attrs"].get("for") == "astro-place" and "where you shot" in node["text"].lower() for node in parser.nodes))
         self.assertEqual(("section", "ai-availability"), (by_id["astro-debrief"]["tag"], by_id["review-astro"]["attrs"].get("aria-describedby")))
         self.assertIn(by_id["astro-debrief"], by_id["review-astro"]["parents"])
+        self.assertRegex(html, r'<button type="button" id="open-astro" class="secondary" disabled>Open in Review</button>\s*<button type="button" id="review-astro"')
         self.assertNotIn("aria-live", by_id["astro-debrief"]["attrs"])
         self.assertIn("legend", [child["tag"] for child in parser.nodes if by_id["astro-lights-group"] in child["parents"]])
         for kind in ("darks", "flats", "biases"):
@@ -7711,6 +7726,33 @@ class AstroWebTests(unittest.TestCase):
         with urllib.request.urlopen(f"{self.base}/astro/{job_id}/preview", timeout=3) as response:
             self.assertEqual("image/jpeg", response.headers["Content-Type"])
             self.assertEqual(b"\xff\xd8", response.read(2))
+
+    def run_stack(self):
+        _, prepared = self.prepare()
+        job_id = prepared["job_id"]
+        self.assertEqual(202, self.post_json(f"/api/astro/jobs/{job_id}/run", {})[0])
+        self.poll(job_id, {"succeeded"})
+        return job_id
+
+    def test_catalogue_route_answers_the_stack_frame_id(self):
+        job_id = self.run_stack()
+        code, payload = self.post_json(f"/api/astro/jobs/{job_id}/catalogue", {})
+        self.assertEqual(200, code, payload)
+        self.assertEqual({"photo_id"}, set(payload))
+        self.assertIs(int, type(payload["photo_id"]))
+        self.assert_safe(payload)
+        self.assertEqual((200, payload), self.post_json(f"/api/astro/jobs/{job_id}/catalogue", {}))
+
+    def test_catalogue_route_refuses_fields_unknown_jobs_and_a_missing_jpeg(self):
+        job_id = self.run_stack()
+        code, body = self.post_json(f"/api/astro/jobs/{job_id}/catalogue", {"x": 1})
+        self.assertEqual((400, {"error": "catalogue takes no fields"}), (code, body))
+        code, body = self.post_json("/api/astro/jobs/9999/catalogue", {})
+        self.assertEqual((404, {"error": "astro job is unavailable"}), (code, body))
+        with Library(self.settings) as library:
+            library.astro_preview(job_id).unlink()
+        code, body = self.post_json(f"/api/astro/jobs/{job_id}/catalogue", {})
+        self.assertEqual((400, {"error": "this stack has no JPEG to open"}), (code, body))
 
     def test_debrief_refuses_unrun_and_unknown(self):
         _, prepared = self.prepare()

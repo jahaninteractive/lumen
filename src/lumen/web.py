@@ -1293,6 +1293,18 @@ def make_server(settings: Settings, host: str = "127.0.0.1", port: int = 8765) -
                             return
                     self._send_json({"notes": review.notes})  # The raw model output stays in provenance.
                     return
+                match = re.fullmatch(r"/api/astro/jobs/(\d+)/catalogue", path)
+                if match:
+                    if payload:
+                        raise ValueError("catalogue takes no fields")
+                    with Library(settings) as library:
+                        try:
+                            photo_id = library.catalogue_stack(int(match.group(1)))
+                        except LookupError:
+                            self._send_json({"error": "astro job is unavailable"}, status=HTTPStatus.NOT_FOUND)
+                            return
+                    self._send_json({"photo_id": photo_id})
+                    return
                 match = re.fullmatch(r"/api/astro/jobs/(\d+)/(run|cancel|reveal)", path)
                 if match:
                     if payload:

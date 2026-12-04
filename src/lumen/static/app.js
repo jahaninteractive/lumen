@@ -2603,6 +2603,13 @@ document.querySelector('#run-astro').addEventListener('click', () => astroAction
 document.querySelector('#cancel-astro').addEventListener('click', () => astroAction('Cancel stack', async () => {
   watchJob(await post(`/api/astro/jobs/${state.astro.job.job_id}/cancel`));
 }));
+// Catalogued when the stack finished; the route catalogues it now if that failed or the stack is older.
+document.querySelector('#open-astro').addEventListener('click', () => astroAction('Open in Review', async () => {
+  const { photo_id } = await post(`/api/astro/jobs/${state.astro.job.job_id}/catalogue`);
+  await showInReview([photo_id]);
+  focusFrame(photo_id);
+  announce('Stack opened in Review');
+}));
 document.querySelector('#reveal-astro').addEventListener('click', () => astroAction('Finder reveal', async () => {
   const result = await post(`/api/astro/jobs/${state.astro.job.job_id}/reveal`);
   document.querySelector('#astro-status').textContent = `Shown in Finder: ${result.path}`;
@@ -2713,6 +2720,7 @@ function updateWorkflow() {
   jobButton.textContent = jobActive ? 'Cancel job' : 'Clear';
   jobButton.className = jobActive ? 'danger' : 'secondary';
   document.querySelector('#reveal-astro').disabled = state.busy || !job;
+  document.querySelector('#open-astro').disabled = state.busy || job?.status !== 'succeeded' || !job.result?.preview;
   document.querySelector('#review-astro').disabled = !roleReady('review') || job?.status !== 'succeeded' || !job.result?.preview || document.querySelector('#astro-debrief').hidden || aiRunning(`astro:${job.job_id}`);
   document.querySelector('#reveal-astro').textContent = job?.result ? 'Show result in Finder' : 'Show job folder in Finder';
   for (const kind of ['card', 'primary', 'mirror']) document.querySelector(`#browse-ingest-${kind}`).disabled = state.busy;
@@ -3537,14 +3545,18 @@ function scheduleGeotagPreview() {
 }
 
 wireMapInput();
+// Review filtered to these frames; Reset clears it. The default filter hides rejects, and a rejected frame is still one of these.
+async function showInReview(ids) {
+  await applyFilters(new URLSearchParams({ ids: ids.join(','), show_rejected: '1' }).toString());
+  selectTab(document.querySelector('#review-tab'));
+}
 mapShowAll.addEventListener('click', async () => {
   const ids = (state.map.fan?.members || []).filter(photo => !photo.cleared).slice(0, 200).map(photo => photo.id);
-  try {  // the default filter hides rejects, and a rejected member is still one of these frames
-    await applyFilters(new URLSearchParams({ ids: ids.join(','), show_rejected: '1' }).toString());
+  try {
+    await showInReview(ids);
   } catch (error) {
     return announce(error.message);
   }
-  selectTab(document.querySelector('#review-tab'));
   announce(`Review shows the ${plural(ids.length, 'frame')} from the map; Reset clears it.`);
 });
 document.querySelector('#map-card-close').addEventListener('click', closeMapCard);

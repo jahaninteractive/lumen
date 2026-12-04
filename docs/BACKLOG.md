@@ -2,6 +2,10 @@
 
 Deferred items with a known reason. Each entry says what, why it was deferred, and the trigger for picking it up. Keep `docs/HANDOFF.md` as the status ledger; this file only holds work nobody is doing yet.
 
+## From the 2026-12-04 astro stack in the catalog work
+
+- A position or place typed on the stack's own frame is replaced by the first light's on a restack of the same lights (the re-import reads the new file, which carries none). Trigger: the photographer types one on a stack and restacks.
+
 ## From the 2026-12-04 astro colour and foreground work
 
 - **Hand correction of the foreground boundary.** `astro.foreground_mask` finds sky by where the stars are, so few detected stars (thin cloud, a bright sky, a long lens) can leave sky taken for ground, and nothing lets the photographer move the edge. Trigger: a real stack where the log's `foreground mask: ground covers <n>%` is visibly wrong; trace the horizon by hand on the preview, as the design's second approach.

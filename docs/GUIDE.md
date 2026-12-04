@@ -1227,6 +1227,21 @@ working directory.
    Provenance (`astro_stacked`) is recorded for every light and in each
    light's sidecar.
 
+### The stack in Review
+
+A finished stack's JPEG becomes a frame in the catalog, in a burst of its own
+beside its lights' burst (it carries the first light's capture time, camera
+and any position). Tag it, caption it, give it a place and export it like any
+frame; a full export with no crop or watermark is the JPEG's own bytes. It is
+catalogued where it lies in the job folder, and Remove or Clear on it never
+deletes that file. The TIFF stays in the job folder and is never catalogued.
+**Open in Review**, beside **Look at the stack**, shows the frame in Review on
+its own (Reset clears the filter); for a stack made before Lumen 0.12.0 it
+adds the frame first. Stacking exactly the same lights again replaces the
+frame's picture and keeps its tags and caption; a saved crop is dropped, since
+the new stack may be another size. A stack of different lights is a new frame
+beside the old one. The route is `POST /api/astro/jobs/<id>/catalogue`.
+
 ### Debrief
 
 After a run that reached Siril, succeeded or failed, the panel shows a
