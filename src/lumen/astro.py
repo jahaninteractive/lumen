@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Collection, Mapping, Sequence
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 from .astrodebrief import remove_process, write_frames_json
 from .domain import RAW_EXTENSIONS
@@ -40,6 +40,11 @@ STACK_OPTIONS = "rej w 3 3 -norm=addscale -output_norm -rgb_equal -filter-wfwhm=
 # The TIFF stays linear for developing; the preview is Siril's auto-stretch so the stack is judgeable at a glance.
 FINISH = ("mirrorx -bottomup", "savetif ../result", "autostretch -linked", "savejpg ../preview 90", "cd ..", "close")
 WB_TAGS = ("WB_RGGBLevels", "WB_RBLevels", "AsShotNeutral", "BlackLevel", "PerChannelBlackLevel")
+# Foreground mask, measured on the lighthouse set: lifts are 8-bit levels; sizes are fractions of the
+# mask grid's width (one cell per 8 preview pixels).
+STAR_LIFT, DARK_LIFT = 18, 10
+MASK_BORDER, MASK_CLOSE, MASK_DARK_BLUR, MASK_NEAR, MASK_MARGIN, MASK_FEATHER = 0.005, 0.01, 0.014, 0.023, 0.008, 0.005
+FOREGROUND_MIN_GROUND = 0.01  # Under this share of the frame there is no ground to blend.
 
 
 class UnsupportedSirilVersion(RuntimeError):
@@ -483,6 +488,39 @@ def copy_metadata(manifest: Any, outputs: Sequence[Path], *,
     return f"copied camera metadata from {reference.name} to {', '.join(path.name for path in files)}"
 
 
+def foreground_mask(sky: Path, ground: Path) -> Image.Image | None:
+    """Sky 255, ground 0, feathered, at the previews' size; None when there is too little ground to blend."""
+    with Image.open(sky) as image:
+        sky_l = image.convert("L")
+    with Image.open(ground) as image:
+        ground_l = image.convert("L")
+    width, height = sky_l.size
+    half = sky_l.resize((width // 2, height // 2), Image.BOX)
+    stars = ImageChops.subtract(half, half.filter(ImageFilter.MedianFilter(7))).point(lambda v: 255 if v > STAR_LIFT else 0)
+    grid = (width // 8, height // 8)
+    cells = lambda fraction: max(1, round(grid[0] * fraction))  # noqa: E731
+    stars = stars.resize(grid, Image.BOX).point(lambda v: 255 if v else 0)
+    border = cells(MASK_BORDER)  # The aligned stack's edges are junk where frames do not overlap.
+    for box in ((0, 0, grid[0], border), (0, grid[1] - border, grid[0], grid[1]),
+                (0, 0, border, grid[1]), (grid[0] - border, 0, grid[0], grid[1])):
+        stars.paste(0, box)
+    close = 2 * cells(MASK_CLOSE) + 1
+    land = ImageChops.invert(stars.filter(ImageFilter.MaxFilter(close)).filter(ImageFilter.MinFilter(close)))
+    land.paste(255, (0, grid[1] - 1, grid[0], grid[1]))
+    ImageDraw.floodfill(land, (0, grid[1] - 1), 128)  # Only ground joined to the bottom edge.
+    land = land.point(lambda v: 255 if v == 128 else 0)
+    small = ground_l.resize(grid, Image.BOX)  # Thin dark detail near the ground: poles, railings.
+    dark = ImageChops.subtract(small.filter(ImageFilter.GaussianBlur(cells(MASK_DARK_BLUR))), small).point(
+        lambda v: 255 if v > DARK_LIFT else 0)
+    near = land.filter(ImageFilter.MaxFilter(2 * cells(MASK_NEAR) + 1))
+    land = ImageChops.lighter(land, ImageChops.multiply(dark, near))
+    if land.histogram()[255] < FOREGROUND_MIN_GROUND * grid[0] * grid[1]:
+        return None
+    land = land.filter(ImageFilter.MaxFilter(2 * cells(MASK_MARGIN) + 1))  # A margin wider than the smear.
+    mask = ImageChops.invert(land).filter(ImageFilter.GaussianBlur(cells(MASK_FEATHER)))
+    return mask.resize((width, height), Image.BICUBIC)
+
+
 def execute_job(context: Any, manifest: AstroManifest, *, output_root: Path, timeout_seconds: float = 7200.0,
                 popen: Callable[..., Any] | None = None) -> AstroExecution | None:
     """Run a prepared job's Siril command under the job runner; returns None when cancelled.
@@ -509,62 +547,92 @@ def execute_job(context: Any, manifest: AstroManifest, *, output_root: Path, tim
             note(f"refusing to launch: {error}")
             raise
         context.update_progress(0.05)
-        note("command " + json.dumps(list(manifest.command)))
-        process = (popen or subprocess.Popen)(
-            list(manifest.command), cwd=str(job), stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
-        )
-        context.register_process(process)
-        context.update_progress(0.1)
-        reached = latest = 0.1
+        deadline = time.monotonic() + timeout_seconds  # One deadline covers both passes of a foreground job.
+        reached = 0.1
 
-        def pump() -> None:
-            # Only copies output; catalog progress writes happen on the polling thread below.
-            nonlocal latest
-            for raw in process.stdout:
-                line = _ANSI.sub("", raw.rstrip("\n"))
-                try:
-                    log.write(line + "\n")
-                    log.flush()
-                except ValueError:  # Log closed after the join timeout; keep draining the pipe.
-                    pass
-                stage = stage_progress(line)
-                if stage is not None and stage > latest:
-                    latest = stage
+        def run(command: Sequence[str]) -> tuple[int | None, bool]:
+            """Launch one Siril command, copy its output to the log, and wait; returns (returncode, timed out)."""
+            nonlocal reached
+            note("command " + json.dumps(list(command)))
+            process = (popen or subprocess.Popen)(
+                list(command), cwd=str(job), stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+            )
+            context.register_process(process)
+            context.update_progress(reached)
+            latest = reached
 
-        reader = threading.Thread(target=pump, name=f"lumen-astro-log-{manifest.job_id}", daemon=True)
-        reader.start()
-        deadline = time.monotonic() + timeout_seconds
-        timed_out = False
-        while process.poll() is None:
-            if latest > reached:
-                reached = latest
-                context.update_progress(reached)
-            if context.wait_for_cancel(0.1):
-                break
-            if time.monotonic() >= deadline:
-                timed_out = True
-                _stop(process)
-                break
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            pass
-        reader.join(5)
-        if not reader.is_alive():
-            process.stdout.close()
-        returncode = process.poll()
-        if returncode is not None:
-            context.clear_process(process)
-        try:
+            def pump() -> None:
+                # Only copies output; catalog progress writes happen on the polling thread below.
+                nonlocal latest
+                for raw in process.stdout:
+                    line = _ANSI.sub("", raw.rstrip("\n"))
+                    try:
+                        log.write(line + "\n")
+                        log.flush()
+                    except ValueError:  # Log closed after the join timeout; keep draining the pipe.
+                        pass
+                    stage = stage_progress(line)
+                    if stage is not None and stage > latest:
+                        latest = stage
+
+            reader = threading.Thread(target=pump, name=f"lumen-astro-log-{manifest.job_id}", daemon=True)
+            reader.start()
+            timed_out = False
+            while process.poll() is None:
+                if latest > reached:
+                    reached = latest
+                    context.update_progress(reached)
+                if context.wait_for_cancel(0.1):
+                    break
+                if time.monotonic() >= deadline:
+                    timed_out = True
+                    _stop(process)
+                    break
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            reader.join(5)
+            if not reader.is_alive():
+                process.stdout.close()
+            returncode = process.poll()
+            if returncode is not None:
+                context.clear_process(process)
+            return returncode, timed_out
+
+        def stopped(returncode: int | None, timed_out: bool) -> bool:
             if context.cancelled:
                 note("cancelled by the photographer; no result was recorded")
-                return None
+                return True
             if timed_out:
                 note(f"timed out after {timeout_seconds:g} seconds")
                 raise RuntimeError(f"Siril timed out after {timeout_seconds:g} seconds")
             if returncode != 0:
                 raise RuntimeError(f"Siril failed with exit code {returncode}; see {manifest.log}")
+            return False
+
+        returncode, timed_out = run(manifest.command)
+        try:
+            if stopped(returncode, timed_out):
+                return None
+            if manifest.foreground:
+                previews = [job / "process" / name for name in ("sky_preview.jpg", "ground_preview.jpg")]
+                if not all(path.is_file() for path in previews):
+                    raise RuntimeError("Siril exited successfully but did not produce the foreground previews")
+                mask = foreground_mask(*previews)
+                if mask is None:
+                    note("No ground was found; the stack was left as it was.")
+                    with Image.open(previews[0]) as image:
+                        mask = Image.new("L", image.size, 255)
+                else:
+                    ground = sum(mask.histogram()[:128]) / (mask.width * mask.height)
+                    note(f"foreground mask: ground covers {ground:.0%} of the frame")
+                mask.save(job / "process" / "mask.tif")
+                returncode, timed_out = run(SirilPipeline(manifest.siril.executable, Path(output_root).resolve())
+                                            .job_command(job, "blend.ssf"))
+                if stopped(returncode, timed_out):
+                    return None
             if not result.is_file():
                 raise RuntimeError(f"Siril exited successfully but did not produce {manifest.result}")
             bits = verify_tiff(result)

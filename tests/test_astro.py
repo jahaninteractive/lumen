@@ -1152,3 +1152,153 @@ class ExecuteJobCancellationTests(unittest.TestCase):
             self.assertFalse((Path(manifest.job_dir) / "process").exists(), "Siril stopped, so its intermediates go")
             self.assertTrue((Path(manifest.job_dir) / "frames.json").is_file())
             self.assertIn("cancelled by the photographer", (Path(manifest.job_dir) / "siril.log").read_text())
+
+
+def starry_scene(directory, *, sky_to=0.6, tower=True, patch=False, pole=False):
+    """Writes sky_preview.jpg and ground_preview.jpg: jittered stars over the top, darker ground below."""
+    import random
+    from PIL import ImageDraw
+    width, height = 1760, 1176
+    rng = random.Random(7)
+    sky = Image.new("L", (width, height), 60)
+    draw = ImageDraw.Draw(sky)
+    for y in range(0, int(height * sky_to), 16):
+        for x in range(0, width, 16):
+            if not (patch and x < 320 and y < 240):  # a star-free patch in the top-left corner
+                px, py = x + rng.randrange(-4, 5), y + rng.randrange(-4, 5)
+                draw.rectangle((px, py, px + 2, py + 2), fill=255)
+    if sky_to < 1:
+        draw.rectangle((0, int(height * sky_to), width, height), fill=25)
+    if tower:  # 60 px wide, from the ground up to 30% of the height
+        draw.rectangle((800, int(height * 0.3), 859, height), fill=35)
+    ground = sky.copy()
+    if pole:  # 4 px wide, 48 px above the ground; the aligned stack smears it away
+        ImageDraw.Draw(ground).rectangle((1300, int(height * sky_to) - 48, 1303, height), fill=5)
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    sky.save(directory / "sky_preview.jpg", quality=90)
+    ground.save(directory / "ground_preview.jpg", quality=90)
+    return directory / "sky_preview.jpg", directory / "ground_preview.jpg"
+
+
+class ForegroundMaskTests(unittest.TestCase):
+    def mask(self, **scene):
+        from lumen.astro import foreground_mask
+        with tempfile.TemporaryDirectory() as directory:
+            return foreground_mask(*starry_scene(directory, **scene))
+
+    def test_sky_is_white_and_ground_and_tower_black(self):
+        mask = self.mask()
+        self.assertEqual(("L", (1760, 1176)), (mask.mode, mask.size))
+        self.assertEqual((255, 0, 0, 255, 255), tuple(mask.getpixel(point) for point in (
+            (400, 150), (400, 1100), (830, 450), (680, 450), (980, 450))))  # sky, ground, tower, a tower-width either side
+
+    def test_a_star_free_corner_not_touching_the_bottom_stays_sky(self):
+        self.assertEqual(255, self.mask(patch=True).getpixel((100, 100)))
+
+    def test_stars_over_the_whole_frame_mean_no_ground(self):
+        self.assertIsNone(self.mask(sky_to=1.0, tower=False))
+
+    def test_a_thin_dark_pole_in_the_ground_preview_joins_the_ground(self):
+        point = (1301, int(1176 * 0.6) - 30)
+        self.assertLess(self.mask(pole=True).getpixel(point), 128)
+        self.assertGreaterEqual(self.mask().getpixel(point), 128)
+
+
+class ForegroundExecuteJobTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name).resolve()
+        (root / "night").mkdir()
+        lights = [root / "night" / f"l{index}.tif" for index in range(2)]
+        for light in lights:
+            light.write_bytes(b"light")
+        self.outputs = root / "outputs"
+        self.outputs.mkdir()
+        self.manifest = prepare_siril_job(output_root=self.outputs, job_id=4, lights=lights, siril=SIRIL, foreground=True)
+        self.job = Path(self.manifest.job_dir)
+        self.launches, self.masks, self.scene, self.first_exit = [], [], {}, 0
+        patcher = patch("lumen.astrodebrief.find_tool", return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def popen(self, command, **kwargs):
+        import sys
+        self.launches.append(Path(command[-1]).name)
+        process = self.job / "process"
+        if len(self.launches) == 1:
+            starry_scene(process, **self.scene)
+            code = self.first_exit
+        else:
+            mask = process / "mask.tif"
+            if mask.is_file():
+                with Image.open(mask) as image:
+                    self.masks.append((image.mode, image.getextrema()))
+            Image.new("I;16", (8, 6)).save(self.job / "result.tif")
+            Image.new("RGB", (8, 6)).save(self.job / "preview.jpg")
+            code = 0
+        return subprocess.Popen([sys.executable, "-c", f"print('log: Running command: savetif'); raise SystemExit({code})"], **kwargs)
+
+    def execute(self, cancel=False):
+        from lumen.astro import execute_job
+
+        class Context:
+            cancelled = False
+
+            def wait_for_cancel(self, timeout):
+                self.cancelled = cancel
+                return cancel
+
+            def update_progress(self, progress):
+                pass
+
+            def register_process(self, process):
+                pass
+
+            def clear_process(self, process):
+                pass
+
+        return execute_job(Context(), self.manifest, output_root=self.outputs, popen=self.popen)
+
+    def log(self):
+        return (self.job / "siril.log").read_text(encoding="utf-8")
+
+    def test_stacks_then_masks_then_blends(self):
+        execution = self.execute()
+        self.assertEqual(["stack.ssf", "blend.ssf"], self.launches)
+        self.assertEqual(self.job / "result.tif", execution.result)
+        self.assertEqual("L", self.masks[0][0])
+        self.assertEqual((0, 255), self.masks[0][1])
+        self.assertIn("lumen: foreground mask: ground covers ", self.log())
+        self.assertFalse((self.job / "process").exists())
+
+    def test_sky_only_previews_blend_with_an_all_white_mask(self):
+        self.scene = {"sky_to": 1.0, "tower": False}
+        self.assertIsNotNone(self.execute())
+        self.assertEqual(["stack.ssf", "blend.ssf"], self.launches)
+        self.assertEqual([("L", (255, 255))], self.masks)
+        self.assertIn("lumen: No ground was found; the stack was left as it was.", self.log())
+
+    def test_a_failed_first_pass_never_blends(self):
+        self.first_exit = 1
+        with self.assertRaisesRegex(RuntimeError, r"^Siril failed with exit code 1; see siril.log$"):
+            self.execute()
+        self.assertEqual(["stack.ssf"], self.launches)
+        self.assertFalse((self.job / "process").exists())
+
+    def test_cancel_in_the_first_pass_never_blends(self):
+        self.assertIsNone(self.execute(cancel=True))
+        self.assertEqual(["stack.ssf"], self.launches)
+
+    def test_missing_previews_fail(self):
+        def popen(command, **kwargs):
+            import sys
+            self.launches.append(Path(command[-1]).name)
+            (self.job / "process").mkdir(exist_ok=True)
+            return subprocess.Popen([sys.executable, "-c", "pass"], **kwargs)
+
+        self.popen = popen
+        with self.assertRaisesRegex(RuntimeError, "did not produce the foreground previews"):
+            self.execute()
+        self.assertEqual(["stack.ssf"], self.launches)
