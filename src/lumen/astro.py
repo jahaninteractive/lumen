@@ -37,6 +37,9 @@ _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 # tracked: global star alignment; untracked: two-pass registration cropped to the common area (drifting wide fields).
 RECIPES = ("tracked", "untracked")
 STACK_OPTIONS = "rej w 3 3 -norm=addscale -output_norm -rgb_equal -filter-wfwhm=3k -filter-round=3k -out=result"
+# The TIFF stays linear for developing; the preview is Siril's auto-stretch so the stack is judgeable at a glance.
+FINISH = ("mirrorx -bottomup", "savetif ../result", "autostretch -linked", "savejpg ../preview 90", "cd ..", "close")
+WB_TAGS = ("WB_RGGBLevels", "WB_RBLevels", "AsShotNeutral", "BlackLevel", "PerChannelBlackLevel")
 
 
 class UnsupportedSirilVersion(RuntimeError):
@@ -93,6 +96,9 @@ class AstroManifest:
     log: str
     result: str
     recipe: str = "tracked"  # Manifests written before recipes existed are tracked.
+    white_balance: tuple[float, float, float] | None = None  # (red, blue, black); older manifests had none.
+    foreground: bool = False
+    blend_sha256: str | None = None
 
 
 def probe_siril(executable: str, *, runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run) -> SirilCapabilities:
@@ -107,12 +113,47 @@ def probe_siril(executable: str, *, runner: Callable[..., subprocess.CompletedPr
     return SirilCapabilities(executable, tuple(int(part) for part in match.groups()))
 
 
-def siril_script(siril: SirilCapabilities, *, darks: bool, flats: bool, biases: bool, recipe: str = "tracked") -> str:
+def read_white_balance(path: Path, *, runner: Callable[..., Any] = subprocess.run) -> tuple[float, float, float] | None:
+    """The camera's as-shot red and blue multipliers relative to green, and its black level; None when any is unreadable."""
+    exiftool = find_tool("exiftool")
+    if not exiftool:
+        return None
+    try:
+        completed = runner([exiftool, "-j", "-n", *(f"-{tag}" for tag in WB_TAGS), str(path)],
+                           capture_output=True, text=True, timeout=30, check=False)
+        if completed.returncode:
+            return None
+        tags = json.loads(completed.stdout)[0]
+        numbers = {tag: [float(part) for part in str(tags[tag]).split()] for tag in WB_TAGS if tag in tags}
+        if "WB_RGGBLevels" in numbers:  # Sony, Canon
+            red, green, green2, blue = numbers["WB_RGGBLevels"][:4]
+            red, blue = red * 2 / (green + green2), blue * 2 / (green + green2)
+        elif "WB_RBLevels" in numbers:  # Nikon: green is 1
+            red, blue = numbers["WB_RBLevels"][:2]
+        elif "AsShotNeutral" in numbers:  # DNG: the neutral is the inverse of the multiplier
+            red, green, blue = numbers["AsShotNeutral"][:3]
+            red, blue = green / red, green / blue
+        else:
+            return None
+        black = (numbers.get("BlackLevel") or numbers["PerChannelBlackLevel"])[0]
+    except (OSError, subprocess.SubprocessError, ValueError, LookupError, TypeError, ZeroDivisionError):
+        return None
+    if not (0 < red < float("inf") and 0 < blue < float("inf") and 0 <= black < float("inf")):  # NaN fails too.
+        return None
+    return red, blue, black
+
+
+def _requires() -> str:
+    low, high = (".".join(map(str, version)) for version in SUPPORTED_SIRIL)
+    return f"requires {low} {high}"
+
+
+def siril_script(siril: SirilCapabilities, *, darks: bool, flats: bool, biases: bool, recipe: str = "tracked",
+                 white_balance: tuple[float, float, float] | None = None, foreground: bool = False) -> str:
     _require_supported(siril)
     if recipe not in RECIPES:
         raise ValueError("unknown recipe")
-    low, high = (".".join(map(str, version)) for version in SUPPORTED_SIRIL)
-    lines = [f"requires {low} {high}"]
+    lines = [_requires()]
     if biases:
         lines += ["cd biases", "convert bias -out=../process", "cd ../process",
                   "stack bias rej w 3 3 -nonorm -out=../masters/bias_stacked", "cd .."]
@@ -143,15 +184,45 @@ def siril_script(siril: SirilCapabilities, *, darks: bool, flats: bool, biases: 
     else:
         lines += ["convert light -debayer -out=../process", "cd ../process"]
         sequence = "light"
+    # Either option stacks without -output_norm: black-level arithmetic and the sky/ground level match need unrescaled data.
+    equal = " -rgb_equal" if white_balance is None else ""
+    raw = "" if white_balance is None else "_raw"
+    if foreground:  # Siril refuses to stack the unaligned sequence once register has run on it.
+        lines.append(f"stack {sequence} rej w 3 3 -norm=addscale{equal} -out=ground{raw}")
     # register defaults to global star alignment; the stack filters drop k-sigma wFWHM/roundness outliers.
     if recipe == "untracked":  # Both flags verified against Siril 1.4.4's built-in command help.
-        lines += [f"register {sequence} -2pass", f"seqapplyreg {sequence} -framing=min"]
+        # -framing=current keeps the reference frame's size so the aligned stack matches the ground pixel for pixel.
+        lines += [f"register {sequence} -2pass", f"seqapplyreg {sequence} -framing={'current' if foreground else 'min'}"]
     else:
         lines.append(f"register {sequence}")
-    lines += [f"stack r_{sequence} {STACK_OPTIONS}",
-              "load result", "mirrorx -bottomup", "savetif ../result",
-              # The TIFF stays linear for developing; the preview is Siril's auto-stretch so the stack is judgeable at a glance.
-              "autostretch -linked", "savejpg ../preview 90", "cd ..", "close"]
+    if white_balance is None and not foreground:
+        lines += [f"stack r_{sequence} {STACK_OPTIONS}", "load result", *FINISH]
+        return "\n".join(lines) + "\n"
+    lines.append(f"stack r_{sequence} rej w 3 3 -norm=addscale{equal} -filter-wfwhm=3k -filter-round=3k -out=sky{raw}")
+    if white_balance is not None:
+        red, blue, black = white_balance
+        level = f"{(0 if darks or biases else black) / 65535:.7f}"  # Calibration has already removed the black level.
+        for name in ("sky", "ground") if foreground else ("sky",):
+            lines += [f"load {name}_raw", f"split {name}_r {name}_g {name}_b",
+                      f'pm "(${name}_r$ - {level}) * {red:.4f} + {level}"', f"save {name}_r",
+                      f'pm "(${name}_b$ - {level}) * {blue:.4f} + {level}"', f"save {name}_b",
+                      f"rgbcomp {name}_r {name}_g {name}_b -out={name}"]
+    if foreground:  # Lumen builds the mask from these two previews, then runs blend.ssf.
+        lines += ["load sky", "autostretch -linked", "savejpg sky_preview 90",
+                  "load ground", "autostretch -linked", "savejpg ground_preview 90", "cd ..", "close"]
+    else:
+        lines += ["load sky", *FINISH]
+    return "\n".join(lines) + "\n"
+
+
+def blend_script(siril: SirilCapabilities) -> str:
+    """The second pass of a foreground job: sky where the mask is 1, ground where it is 0."""
+    _require_supported(siril)
+    lines = [_requires(), "cd process", "load mask", "save maskf", "load sky", "split sky_r sky_g sky_b",
+             "load ground", "split ground_r ground_g ground_b"]
+    for channel in "rgb":
+        lines += [f'pm "$sky_{channel}$ * $maskf$ + $ground_{channel}$ * (1 - $maskf$)"', f"save blend_{channel}"]
+    lines += ["rgbcomp blend_r blend_g blend_b -out=result", "load result", *FINISH]
     return "\n".join(lines) + "\n"
 
 
@@ -159,6 +230,8 @@ def prepare_siril_job(
     *, output_root: Path, job_id: int, lights: Sequence[Path], siril: SirilCapabilities,
     excluded: Collection[Path] = (), darks: Path | None = None, flats: Path | None = None,
     biases: Path | None = None, astro_metrics: Mapping[Path, Mapping] | None = None, recipe: str = "tracked",
+    white_balance: bool = False, foreground: bool = False,
+    wb_reader: Callable[[Path], tuple[float, float, float] | None] = read_white_balance,
 ) -> AstroManifest:
     if type(job_id) is not int or job_id <= 0:
         raise ValueError("job ID must be a positive integer")
@@ -195,7 +268,12 @@ def prepare_siril_job(
     metrics = {Path(path).resolve(): values for path, values in (astro_metrics or {}).items()}
     warnings += [f"Light {path.name} shows star trailing." for path in selected if metrics.get(path, {}).get("trailing_warning")]
 
-    script = siril_script(siril, darks=bool(sources["dark"]), flats=bool(sources["flat"]), biases=bool(sources["bias"]), recipe=recipe)
+    balance = wb_reader(selected[0]) if white_balance else None
+    if white_balance and balance is None:
+        warnings.append(f"No white balance could be read from {selected[0].name}; colour was left unbalanced.")
+    script = siril_script(siril, darks=bool(sources["dark"]), flats=bool(sources["flat"]), biases=bool(sources["bias"]),
+                          recipe=recipe, white_balance=balance, foreground=foreground)
+    blend = blend_script(siril) if foreground else None
     frame_sets = {kind: AstroFrameSet(kind, str(folders[kind]) if folders.get(kind) else None,
                                       tuple(_fingerprinted(kind, index, path) for index, path in enumerate(paths, 1)))
                   for kind, paths in sources.items()}
@@ -215,6 +293,8 @@ def prepare_siril_job(
                 os.symlink(frame.source, link)
         (job / "siril.config").touch(exist_ok=False)  # Siril -i needs an existing, job-owned file.
         _write_once(job / "stack.ssf", script)
+        if blend is not None:
+            _write_once(job / "blend.ssf", blend)
         manifest = AstroManifest(
             schema=MANIFEST_SCHEMA, job_id=job_id, job_dir=str(job),
             created_at=datetime.now(timezone.utc).isoformat(), siril=siril,
@@ -222,7 +302,8 @@ def prepare_siril_job(
             lights=frame_sets["light"], excluded_lights=tuple(str(path) for path in light_paths if path in excluded_paths),
             darks=frame_sets["dark"], flats=frame_sets["flat"], biases=frame_sets["bias"], warnings=tuple(warnings),
             script="stack.ssf", script_sha256=hashlib.sha256(script.encode("ascii")).hexdigest(),
-            log="siril.log", result="result.tif", recipe=recipe,
+            log="siril.log", result="result.tif", recipe=recipe, white_balance=balance, foreground=foreground,
+            blend_sha256=hashlib.sha256(blend.encode("ascii")).hexdigest() if blend is not None else None,
         )
         _write_once(job / "manifest.json", json.dumps(_manifest_payload(manifest), ensure_ascii=False, indent=2) + "\n")
     except BaseException:
@@ -246,7 +327,13 @@ def load_manifest(path: Path, output_root: Path) -> AstroManifest:
                                           tuple(AstroFrame(**frame) for frame in payload[name]["frames"]))
                       for name in ("lights", "darks", "flats", "biases")}
         lists = {name: tuple(payload[name]) for name in ("command", "excluded_lights", "warnings")}
+        if payload.get("white_balance") is not None:
+            lists["white_balance"] = tuple(float(value) for value in payload["white_balance"])
+            if len(lists["white_balance"]) != 3:
+                raise TypeError("white balance needs red, blue and black")
         manifest = AstroManifest(**(payload | frame_sets | lists | {"siril": siril}))
+        if type(manifest.foreground) is not bool or manifest.foreground != (manifest.blend_sha256 is not None):
+            raise TypeError("a foreground job needs exactly one blend script hash")
         expected_command = tuple(SirilPipeline(siril.executable, output_root).job_command(job))
     except (KeyError, TypeError, AttributeError) as error:
         raise ValueError(f"malformed astro manifest: {error}") from error
@@ -270,7 +357,8 @@ def load_manifest(path: Path, output_root: Path) -> AstroManifest:
     links = [frame.link for name in ("lights", "darks", "flats", "biases") for frame in getattr(manifest, name).frames]
     if len(set(links)) != len(links):
         raise ValueError("astro manifest frame links are duplicated")
-    if hashlib.sha256((job / "stack.ssf").read_bytes()).hexdigest() != manifest.script_sha256:
+    if hashlib.sha256((job / "stack.ssf").read_bytes()).hexdigest() != manifest.script_sha256 or (
+            manifest.foreground and hashlib.sha256((job / "blend.ssf").read_bytes()).hexdigest() != manifest.blend_sha256):
         raise ValueError("Siril script no longer matches its manifest")
     return manifest
 

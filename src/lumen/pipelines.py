@@ -435,12 +435,14 @@ class SirilPipeline:
             raise ValueError("Siril hook requires an .ssf or .siril script")
         return [self.executable, "-s", str(script)]
 
-    def job_command(self, job_dir: Path) -> list[str]:
+    def job_command(self, job_dir: Path, script: str = "stack.ssf") -> list[str]:
         """Managed astro batch run: job-local cwd and config, offline, argument array only."""
+        if script not in ("stack.ssf", "blend.ssf"):
+            raise ValueError("Siril jobs run only stack.ssf or blend.ssf")
         job_dir = job_dir.resolve()
         if job_dir.parent != self.output_root / "astro":
             raise ValueError("Siril jobs must run inside the managed astro output directory")
-        return [self.executable, "-d", str(job_dir), "-i", str(job_dir / "siril.config"), "-o", "-s", str(job_dir / "stack.ssf")]
+        return [self.executable, "-d", str(job_dir), "-i", str(job_dir / "siril.config"), "-o", "-s", str(job_dir / script)]
 
     def run(
         self,

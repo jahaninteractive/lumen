@@ -11,8 +11,10 @@ from unittest.mock import patch
 from PIL import Image
 
 from lumen.astro import (
-    SirilCapabilities, UnsupportedSirilVersion, load_manifest, prepare_siril_job, probe_siril, siril_script,
+    SirilCapabilities, UnsupportedSirilVersion, blend_script, load_manifest, prepare_siril_job, probe_siril,
+    read_white_balance, siril_script,
 )
+from lumen.pipelines import SirilPipeline
 
 SIRIL = SirilCapabilities("/Apps/Siril.app/Contents/MacOS/siril-cli", (1, 4, 4))
 
@@ -386,6 +388,200 @@ class AstroPreparationTests(unittest.TestCase):
         self.assertEqual({"executable": SIRIL.executable, "version": "1.4.4"}, payload["siril"])
         self.assertEqual(("stack.ssf", "siril.log", "result.tif"), (payload["script"], payload["log"], payload["result"]))
         self.assertEqual(["lights", "darks", "flats", "biases"], [key for key in payload if key in {"lights", "darks", "flats", "biases"}])
+
+    def test_white_balance_is_read_from_the_first_selected_light_into_the_script(self):
+        read = []
+        manifest = self.prepare(excluded=[self.lights[0]], white_balance=True,
+                                wb_reader=lambda path: read.append(path) or (2.0, 1.5, 512.0))
+        self.assertEqual([self.lights[1]], read)
+        self.assertEqual((2.0, 1.5, 512.0), manifest.white_balance)
+        script = (Path(manifest.job_dir) / "stack.ssf").read_text()
+        self.assertIn('pm "($sky_r$ - 0.0078126) * 2.0000 + 0.0078126"\n', script)
+        self.assertIn('pm "($sky_b$ - 0.0078126) * 1.5000 + 0.0078126"\n', script)
+        self.assertNotIn("No white balance", " ".join(manifest.warnings))
+
+    def test_unreadable_white_balance_warns_and_leaves_colour_unbalanced(self):
+        for foreground in (False, True):
+            with self.subTest(foreground=foreground):
+                manifest = self.prepare(job_id=7 + foreground, white_balance=True, foreground=foreground, wb_reader=lambda path: None)
+                self.assertIsNone(manifest.white_balance)
+                self.assertEqual(siril_script(SIRIL, darks=False, flats=False, biases=False, foreground=foreground),
+                                 (Path(manifest.job_dir) / "stack.ssf").read_text())
+                self.assertIn(f"No white balance could be read from {self.lights[0].name}; colour was left unbalanced.", manifest.warnings)
+
+    def test_foreground_writes_a_hashed_read_only_blend_script(self):
+        manifest = self.prepare(foreground=True)
+        job = Path(manifest.job_dir)
+        self.assertTrue(manifest.foreground)
+        self.assertEqual(blend_script(SIRIL), (job / "blend.ssf").read_text())
+        self.assertEqual(hashlib.sha256((job / "blend.ssf").read_bytes()).hexdigest(), manifest.blend_sha256)
+        self.assertEqual(0, (job / "blend.ssf").stat().st_mode & 0o222)
+        plain = self.prepare(job_id=8)
+        self.assertFalse((Path(plain.job_dir) / "blend.ssf").exists())
+        self.assertIsNone(plain.blend_sha256)
+        self.assertFalse(plain.foreground)
+        self.assertIsNone(plain.white_balance)
+
+    def test_manifest_round_trips_colour_and_foreground_and_old_manifests_load(self):
+        manifest = self.prepare(foreground=True, white_balance=True, wb_reader=lambda path: (2.0518, 2.0029, 512.0))
+        job = Path(manifest.job_dir)
+        path = job / "manifest.json"
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual([2.0518, 2.0029, 512.0], payload["white_balance"])
+        self.assertEqual(manifest, load_manifest(path, self.outputs))
+        self.assertEqual((2.0518, 2.0029, 512.0), load_manifest(path, self.outputs).white_balance)
+        path.chmod(0o644)
+        path.write_text(json.dumps(payload | {"blend_sha256": None}), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "malformed"):
+            load_manifest(path, self.outputs)
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        (job / "blend.ssf").chmod(0o644)
+        (job / "blend.ssf").write_text("requires 1.4.0 1.5.0\nshell rm -rf ~\n")
+        with self.assertRaisesRegex(ValueError, "Siril script no longer matches its manifest"):
+            load_manifest(path, self.outputs)
+        older = self.prepare(job_id=8)
+        path = Path(older.job_dir) / "manifest.json"
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        for key in ("white_balance", "foreground", "blend_sha256"):
+            del payload[key]
+        path.chmod(0o644)
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        loaded = load_manifest(path, self.outputs)
+        self.assertEqual((None, False, None), (loaded.white_balance, loaded.foreground, loaded.blend_sha256))
+
+
+ENDING = "load sky\nmirrorx -bottomup\nsavetif ../result\nautostretch -linked\nsavejpg ../preview 90\ncd ..\nclose\n"
+PREVIEWS = ("load sky\nautostretch -linked\nsavejpg sky_preview 90\n"
+            "load ground\nautostretch -linked\nsavejpg ground_preview 90\ncd ..\nclose\n")
+
+
+class AstroColourForegroundScriptTests(unittest.TestCase):
+    def test_white_balance_drops_equalising_and_balances_red_and_blue_above_black(self):
+        script = siril_script(SIRIL, darks=False, flats=False, biases=False, white_balance=(2.0518, 2.0029, 512))
+        self.assertNotIn("-rgb_equal", script)
+        self.assertNotIn("-output_norm", script)
+        self.assertIn("register light\nstack r_light rej w 3 3 -norm=addscale -filter-wfwhm=3k -filter-round=3k -out=sky_raw\n"
+                      "load sky_raw\nsplit sky_r sky_g sky_b\n"
+                      'pm "($sky_r$ - 0.0078126) * 2.0518 + 0.0078126"\nsave sky_r\n'
+                      'pm "($sky_b$ - 0.0078126) * 2.0029 + 0.0078126"\nsave sky_b\n'
+                      "rgbcomp sky_r sky_g sky_b -out=sky\n" + ENDING, script)
+        self.assertTrue(script.endswith(ENDING))
+        self.assertNotIn("ground", script)
+
+    def test_white_balance_after_calibration_has_no_black_offset(self):
+        for options in ({"darks": True, "biases": False}, {"darks": False, "biases": True}):
+            with self.subTest(options=options):
+                script = siril_script(SIRIL, flats=False, white_balance=(2.0518, 2.0029, 512), **options)
+                self.assertIn('pm "($sky_r$ - 0.0000000) * 2.0518 + 0.0000000"\n', script)
+        self.assertIn('pm "($sky_r$ - 0.0078126) * 2.0518 + 0.0078126"\n',
+                      siril_script(SIRIL, darks=False, flats=True, biases=False, white_balance=(2.0518, 2.0029, 512)))
+
+    def test_foreground_stacks_the_ground_before_registering_and_saves_two_previews(self):
+        script = siril_script(SIRIL, darks=False, flats=False, biases=False, foreground=True)
+        self.assertIn("cd ../process\nstack light rej w 3 3 -norm=addscale -rgb_equal -out=ground\nregister light\n"
+                      "stack r_light rej w 3 3 -norm=addscale -rgb_equal -filter-wfwhm=3k -filter-round=3k -out=sky\n" + PREVIEWS, script)
+        self.assertTrue(script.endswith(PREVIEWS))
+        self.assertNotIn("savetif", script)
+        self.assertNotIn("-output_norm", script)
+        calibrated = siril_script(SIRIL, darks=True, flats=True, biases=True, foreground=True)
+        self.assertIn("stack pp_light rej w 3 3 -norm=addscale -rgb_equal -out=ground\nregister pp_light\n", calibrated)
+
+    def test_foreground_on_untracked_keeps_the_reference_framing(self):
+        script = siril_script(SIRIL, darks=False, flats=False, biases=False, recipe="untracked", foreground=True)
+        self.assertIn("-out=ground\nregister light -2pass\nseqapplyreg light -framing=current\nstack r_light ", script)
+        self.assertNotIn("-framing=min", script)
+        balanced = siril_script(SIRIL, darks=False, flats=False, biases=False, recipe="untracked", white_balance=(2, 2, 512))
+        self.assertIn("seqapplyreg light -framing=min\n", balanced)
+
+    def test_both_options_balance_sky_then_ground(self):
+        script = siril_script(SIRIL, darks=False, flats=False, biases=False, white_balance=(2.0518, 2.0029, 512), foreground=True)
+        self.assertIn("stack light rej w 3 3 -norm=addscale -out=ground_raw\nregister light\n", script)
+        self.assertIn("-out=sky_raw\nload sky_raw\n", script)
+        self.assertIn("rgbcomp sky_r sky_g sky_b -out=sky\nload ground_raw\nsplit ground_r ground_g ground_b\n"
+                      'pm "($ground_r$ - 0.0078126) * 2.0518 + 0.0078126"\nsave ground_r\n'
+                      'pm "($ground_b$ - 0.0078126) * 2.0029 + 0.0078126"\nsave ground_b\n'
+                      "rgbcomp ground_r ground_g ground_b -out=ground\n" + PREVIEWS, script)
+        self.assertNotIn("-rgb_equal", script)
+
+    def test_blend_script_mixes_sky_and_ground_by_the_mask(self):
+        self.assertEqual("""requires 1.4.0 1.5.0
+cd process
+load mask
+save maskf
+load sky
+split sky_r sky_g sky_b
+load ground
+split ground_r ground_g ground_b
+pm "$sky_r$ * $maskf$ + $ground_r$ * (1 - $maskf$)"
+save blend_r
+pm "$sky_g$ * $maskf$ + $ground_g$ * (1 - $maskf$)"
+save blend_g
+pm "$sky_b$ * $maskf$ + $ground_b$ * (1 - $maskf$)"
+save blend_b
+rgbcomp blend_r blend_g blend_b -out=result
+load result
+mirrorx -bottomup
+savetif ../result
+autostretch -linked
+savejpg ../preview 90
+cd ..
+close
+""", blend_script(SIRIL))
+        with self.assertRaises(UnsupportedSirilVersion):
+            blend_script(SirilCapabilities(SIRIL.executable, (1, 5, 0)))
+
+    def test_job_command_names_only_the_two_job_scripts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            outputs = Path(directory).resolve()
+            job = outputs / "astro" / "3"
+            pipeline = SirilPipeline(SIRIL.executable, outputs)
+            self.assertEqual(str(job / "blend.ssf"), pipeline.job_command(job, "blend.ssf")[-1])
+            self.assertEqual(str(job / "stack.ssf"), pipeline.job_command(job)[-1])
+            for name in ("other.ssf", "../stack.ssf", "process/blend.ssf"):
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    pipeline.job_command(job, name)
+
+
+class ReadWhiteBalanceTests(unittest.TestCase):
+    def read(self, tags=None, *, returncode=0, stdout=None, error=None):
+        calls = []
+
+        def runner(command, **kwargs):
+            calls.append(command)
+            if error:
+                raise error
+            return subprocess.CompletedProcess(command, returncode, json.dumps([{"SourceFile": "x"} | (tags or {})]) if stdout is None else stdout, "")
+
+        with patch("lumen.astro.find_tool", return_value="/bin/exiftool"):
+            result = read_white_balance(Path("/card/light 1.ARW"), runner=runner)
+        self.assertEqual("/bin/exiftool", calls[0][0])
+        self.assertEqual("/card/light 1.ARW", calls[0][-1])
+        return result
+
+    def assertBalance(self, expected, actual):
+        self.assertEqual(3, len(actual))
+        for want, got in zip(expected, actual):
+            self.assertAlmostEqual(want, got, places=4)
+
+    def test_makers_tags_give_multipliers_relative_to_green_and_black(self):
+        self.assertBalance((2.0518, 2.0029, 512.0), self.read({"WB_RGGBLevels": "2101 1024 1024 2051", "BlackLevel": "512 512 512 512"}))
+        self.assertBalance((1.8515625, 1.42578125, 1008.0), self.read({"WB_RBLevels": "1.8515625 1.42578125 1 1", "BlackLevel": "1008 1008 1008 1008"}))
+        self.assertBalance((1 / 0.3164400494, 1 / 0.5079365079, 1023.0), self.read({"AsShotNeutral": "0.3164400494 1 0.5079365079", "BlackLevel": 1023}))
+        self.assertBalance((2.0, 1.5, 2048.0), self.read({"WB_RGGBLevels": "2048 1024 1024 1536", "PerChannelBlackLevel": "2048 2048 2048 2048"}))
+
+    def test_anything_unreadable_gives_none(self):
+        for tags in ({}, {"BlackLevel": "512"}, {"WB_RGGBLevels": "2101 1024 1024 2051"},
+                     {"WB_RGGBLevels": "2101 1024", "BlackLevel": "512"}, {"WB_RGGBLevels": "a b c d", "BlackLevel": "512"},
+                     {"WB_RGGBLevels": "-2101 1024 1024 2051", "BlackLevel": "512"}, {"WB_RBLevels": "0 1.4 1 1", "BlackLevel": "512"},
+                     {"AsShotNeutral": "0 1 0.5", "BlackLevel": "512"}, {"WB_RBLevels": "nan 1.4 1 1", "BlackLevel": "512"}):
+            with self.subTest(tags=tags):
+                self.assertIsNone(self.read(tags))
+        self.assertIsNone(self.read({"WB_RGGBLevels": "2101 1024 1024 2051", "BlackLevel": "512"}, returncode=1))
+        self.assertIsNone(self.read(stdout="not json"))
+        self.assertIsNone(self.read(error=OSError("gone")))
+        self.assertIsNone(self.read(error=subprocess.TimeoutExpired("exiftool", 30)))
+        with patch("lumen.astro.find_tool", return_value=None):
+            self.assertIsNone(read_white_balance(Path("/card/light.ARW"), runner=lambda *a, **k: self.fail("ran exiftool")))
 
 
 class SirilProbeTests(unittest.TestCase):
