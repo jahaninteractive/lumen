@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Collection, Mapping, Sequence
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageStat
 
 from .astrodebrief import remove_process, write_frames_json
 from .domain import RAW_EXTENSIONS
@@ -38,11 +38,14 @@ _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 RECIPES = ("tracked", "untracked")
 STACK_OPTIONS = "rej w 3 3 -norm=addscale -output_norm -rgb_equal -filter-wfwhm=3k -filter-round=3k -out=result"
 # The TIFF stays linear for developing; the preview is Siril's auto-stretch so the stack is judgeable at a glance.
-FINISH = ("mirrorx -bottomup", "savetif ../result", "autostretch -linked", "savejpg ../preview 90", "cd ..", "close")
+# The JPEG's stretch: Siril's default lifts the median to 0.25, which greys a frame that is mostly dark ground.
+FINISH = ("mirrorx -bottomup", "savetif ../result", "autostretch -linked -1.5 0.08", "satu 1 0", "savejpg ../preview 90",
+          "cd ..", "close")
 WB_TAGS = ("WB_RGGBLevels", "WB_RBLevels", "AsShotNeutral", "BlackLevel", "PerChannelBlackLevel")
 # Foreground mask, measured on the lighthouse set: lifts are 8-bit levels; sizes are fractions of the
 # mask grid's width (one cell per 8 preview pixels).
 STAR_LIFT, DARK_LIFT = 18, 10
+EDGE_LIFT, EDGE_BLUR = 3, 3  # Preview levels by which the two stacks differ where something stood still; grid cells.
 MASK_BORDER, MASK_CLOSE, MASK_DARK_BLUR, MASK_NEAR, MASK_MARGIN, MASK_FEATHER = 0.005, 0.01, 0.014, 0.023, 0.008, 0.005
 FOREGROUND_MIN_GROUND = 0.01  # Under this share of the frame there is no ground to blend.
 
@@ -226,7 +229,10 @@ def blend_script(siril: SirilCapabilities) -> str:
     lines = [_requires(), "cd process", "load mask", "save maskf", "load sky", "split sky_r sky_g sky_b",
              "load ground", "split ground_r ground_g ground_b"]
     for channel in "rgb":
-        lines += [f'pm "$sky_{channel}$ * $maskf$ + $ground_{channel}$ * (1 - $maskf$)"', f"save blend_{channel}"]
+        # Each stack is normalised to its own reference frame, so their levels differ by a few counts a channel;
+        # unmatched, the sky that comes from the ground stack beside a building shows as a tinted band.
+        ground = f"(${'ground_' + channel}$ + med(${'sky_' + channel}$) - med(${'ground_' + channel}$))"
+        lines += [f'pm "$sky_{channel}$ * $maskf$ + {ground} * (1 - $maskf$)"', f"save blend_{channel}"]
     lines += ["rgbcomp blend_r blend_g blend_b -out=result", "load result", *FINISH]
     return "\n".join(lines) + "\n"
 
@@ -506,10 +512,22 @@ def foreground_mask(sky: Path, ground: Path) -> Image.Image | None:
         stars.paste(0, box)
     close = 2 * cells(MASK_CLOSE) + 1
     land = ImageChops.invert(stars.filter(ImageFilter.MaxFilter(close)).filter(ImageFilter.MinFilter(close)))
+    small = ground_l.resize(grid, Image.BOX)
+    # When the sky moves further than a building is wide, stars cross it in the aligned stack and it reads as sky.
+    # The two stacks still disagree along its outline, where the aligned one mixes building and sky.
+    calm_sky, calm_ground = (image.filter(ImageFilter.MedianFilter(5)) for image in (sky_l.resize(grid, Image.BOX), small))
+    shift = ImageStat.Stat(calm_sky).median[0] - ImageStat.Stat(calm_ground).median[0]
+    edge = ImageChops.difference(calm_sky, calm_ground.point(lambda v: v + shift)).filter(
+        ImageFilter.GaussianBlur(EDGE_BLUR)).point(lambda v: 255 if v >= EDGE_LIFT else 0)
+    land = ImageChops.lighter(land, edge.filter(ImageFilter.MaxFilter(3)))
     land.paste(255, (0, grid[1] - 1, grid[0], grid[1]))
     ImageDraw.floodfill(land, (0, grid[1] - 1), 128)  # Only ground joined to the bottom edge.
     land = land.point(lambda v: 255 if v == 128 else 0)
-    small = ground_l.resize(grid, Image.BOX)  # Thin dark detail near the ground: poles, railings.
+    for x in range(border, grid[0] - border):  # Sky reaches the top of the frame; a pocket the ground encloses is ground.
+        if land.getpixel((x, border)) == 0:
+            ImageDraw.floodfill(land, (x, border), 64)
+    land = land.point(lambda v: 0 if v == 64 else 255)
+    # Thin dark detail near the ground: poles, railings.
     dark = ImageChops.subtract(small.filter(ImageFilter.GaussianBlur(cells(MASK_DARK_BLUR))), small).point(
         lambda v: 255 if v > DARK_LIFT else 0)
     near = land.filter(ImageFilter.MaxFilter(2 * cells(MASK_NEAR) + 1))

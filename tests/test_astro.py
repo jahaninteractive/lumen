@@ -44,7 +44,8 @@ stack r_pp_light rej w 3 3 -norm=addscale -output_norm -rgb_equal -filter-wfwhm=
 load result
 mirrorx -bottomup
 savetif ../result
-autostretch -linked
+autostretch -linked -1.5 0.08
+satu 1 0
 savejpg ../preview 90
 cd ..
 close
@@ -59,7 +60,8 @@ stack r_light rej w 3 3 -norm=addscale -output_norm -rgb_equal -filter-wfwhm=3k 
 load result
 mirrorx -bottomup
 savetif ../result
-autostretch -linked
+autostretch -linked -1.5 0.08
+satu 1 0
 savejpg ../preview 90
 cd ..
 close
@@ -450,7 +452,7 @@ class AstroPreparationTests(unittest.TestCase):
         self.assertEqual((None, False, None), (loaded.white_balance, loaded.foreground, loaded.blend_sha256))
 
 
-ENDING = "load sky\nmirrorx -bottomup\nsavetif ../result\nautostretch -linked\nsavejpg ../preview 90\ncd ..\nclose\n"
+ENDING = "load sky\nmirrorx -bottomup\nsavetif ../result\nautostretch -linked -1.5 0.08\nsatu 1 0\nsavejpg ../preview 90\ncd ..\nclose\n"
 PREVIEWS = ("load sky\nautostretch -linked\nsavejpg sky_preview 90\n"
             "load ground\nautostretch -linked\nsavejpg ground_preview 90\ncd ..\nclose\n")
 
@@ -512,17 +514,18 @@ load sky
 split sky_r sky_g sky_b
 load ground
 split ground_r ground_g ground_b
-pm "$sky_r$ * $maskf$ + $ground_r$ * (1 - $maskf$)"
+pm "$sky_r$ * $maskf$ + ($ground_r$ + med($sky_r$) - med($ground_r$)) * (1 - $maskf$)"
 save blend_r
-pm "$sky_g$ * $maskf$ + $ground_g$ * (1 - $maskf$)"
+pm "$sky_g$ * $maskf$ + ($ground_g$ + med($sky_g$) - med($ground_g$)) * (1 - $maskf$)"
 save blend_g
-pm "$sky_b$ * $maskf$ + $ground_b$ * (1 - $maskf$)"
+pm "$sky_b$ * $maskf$ + ($ground_b$ + med($sky_b$) - med($ground_b$)) * (1 - $maskf$)"
 save blend_b
 rgbcomp blend_r blend_g blend_b -out=result
 load result
 mirrorx -bottomup
 savetif ../result
-autostretch -linked
+autostretch -linked -1.5 0.08
+satu 1 0
 savejpg ../preview 90
 cd ..
 close
@@ -1302,7 +1305,7 @@ class ExecuteJobCancellationTests(unittest.TestCase):
             self.assertIn("cancelled by the photographer", (Path(manifest.job_dir) / "siril.log").read_text())
 
 
-def starry_scene(directory, *, sky_to=0.6, tower=True, patch=False, pole=False):
+def starry_scene(directory, *, sky_to=0.6, tower=True, patch=False, pole=False, smeared=False):
     """Writes sky_preview.jpg and ground_preview.jpg: jittered stars over the top, darker ground below."""
     import random
     from PIL import ImageDraw
@@ -1317,9 +1320,14 @@ def starry_scene(directory, *, sky_to=0.6, tower=True, patch=False, pole=False):
                 draw.rectangle((px, py, px + 2, py + 2), fill=255)
     if sky_to < 1:
         draw.rectangle((0, int(height * sky_to), width, height), fill=25)
-    if tower:  # 60 px wide, from the ground up to 30% of the height
+    if tower and not smeared:  # 60 px wide, from the ground up to 30% of the height
         draw.rectangle((800, int(height * 0.3), 859, height), fill=35)
     ground = sky.copy()
+    if smeared:  # The sky moved further than the tower is wide: stars cross it in the aligned stack, and only the
+        # unaligned stack holds its outline, 240 px wide, a little darker than a wall the sky's own brightness.
+        top = int(height * 0.3)
+        ImageDraw.Draw(ground).rectangle((800, top, 1039, height), fill=50)
+        ImageDraw.Draw(ground).rectangle((840, top + 40, 999, height), fill=60)
     if pole:  # 4 px wide, 48 px above the ground; the aligned stack smears it away
         ImageDraw.Draw(ground).rectangle((1300, int(height * sky_to) - 48, 1303, height), fill=5)
     directory = Path(directory)
@@ -1340,6 +1348,11 @@ class ForegroundMaskTests(unittest.TestCase):
         self.assertEqual(("L", (1760, 1176)), (mask.mode, mask.size))
         self.assertEqual((255, 0, 0, 255, 255), tuple(mask.getpixel(point) for point in (
             (400, 150), (400, 1100), (830, 450), (680, 450), (980, 450))))  # sky, ground, tower, a tower-width either side
+
+    def test_a_tower_the_stars_crossed_is_found_by_its_outline_in_the_ground_stack(self):
+        mask = self.mask(smeared=True)
+        self.assertEqual((0, 0, 255, 255, 255), tuple(mask.getpixel(point) for point in (
+            (920, 700), (920, 400), (920, 200), (500, 450), (1340, 450))))  # wall, top of the wall, sky above and beside
 
     def test_a_star_free_corner_not_touching_the_bottom_stays_sky(self):
         self.assertEqual(255, self.mask(patch=True).getpixel((100, 100)))

@@ -5,6 +5,12 @@ Versions follow `MAJOR.MINOR.PATCH`. The version lives in
 UI, in `lumen --version`, and as `version` in `lumen doctor --json` and
 `GET /api/status`.
 
+## 0.12.1 (2026-12-05)
+
+- An astro stack's JPEG is stretched to a darker sky with more colour: the old stretch lifted a frame that is mostly dark ground to a grey wash. The TIFF is unchanged by this.
+- Sharp foreground: the ground stack's levels are matched to the sky stack's before blending, so the sky beside a building no longer shows as a tinted band. Existing stacks change only when stacked again.
+- Sharp foreground: a building the stars crossed during the set (the sky moved further than it is wide) is now found by its outline, where the two stacks disagree, and kept sharp; before, it was taken for sky and came out smeared.
+
 ## 0.12.0 (2026-12-04)
 
 - A finished astro stack's JPEG is now a frame in the catalog, in a burst of its own beside its lights, so it can be tagged, captioned, placed, found on the map and exported like any other frame; the TIFF stays in the job folder. The Astro tab's **Open in Review** button shows it, adding it first if it is not there yet (a stack made before this version). Stacking the same lights again replaces the picture and keeps its tags and caption.
