@@ -1923,7 +1923,7 @@ async function load() {
   if (!state.astro.job) {
     let remembered = null;
     try { remembered = localStorage.getItem('lumen-astro-job'); } catch { /* per-visit only */ }
-    if (remembered) await request(`/api/astro/jobs/${remembered}`).then(job => (job.status === 'running' ? watchJob(job) : setAstroJob(job))).catch(() => localStorage.removeItem('lumen-astro-job'));
+    if (remembered) await request(`/api/astro/jobs/${remembered}`).then(job => (job.status === 'running' ? watchJob(job) : null))  // a finished stack is shown by its sequence, not by memory.catch(() => localStorage.removeItem('lumen-astro-job'));
   }
   if (!JOB_ACTIVE.includes(state.job?.status)) {
     // Pick up a job started from the CLI or another tab; a prepared astro stack stays queued until Run, so it is not active work.
@@ -2538,11 +2538,19 @@ function exposureText(seconds) {
 // The list ignores Review's filters; the burst selected on arrival is in it even when it does not look like astro.
 async function loadAstroSequences() {
   const groupId = state.selectedGroupId;
+  // The result belongs to the selected burst: another burst's stack leaves before anything is fetched.
+  const leaving = groupId !== state.astro.shownGroupId;
+  if (leaving) {
+    state.astro.loading = true;
+    if (!JOB_ACTIVE.includes(state.astro.job?.status)) clearAstroJob();
+  }
   let body;
   try {
     body = await request(`/api/astro/sequences${groupId === null ? '' : `?group_id=${groupId}`}`);
   } catch (error) {
     return announce(error.message);
+  } finally {
+    if (leaving) state.astro.loading = false;
   }
   state.astro.sequences = body.sequences;
   const select = document.querySelector('#astro-sequence');
@@ -2745,9 +2753,8 @@ async function chooseSequence(id) {
   if (!group) throw new Error("Review's filters hide this burst; clear them in Review to stack it");
   // The stack on show leaves at once: selecting the burst reads its frames first, and the old picture must not sit
   // under the new sequence while that happens. A running stack stays, as showSequenceJob keeps it.
-  const leaving = id !== state.astro.shownGroupId && !JOB_ACTIVE.includes(state.astro.job?.status);
-  state.astro.loading = leaving;
-  if (leaving) clearAstroJob();
+  state.astro.loading = true;  // also keeps updateWorkflow from fetching the sequences a second time
+  if (id !== state.astro.shownGroupId && !JOB_ACTIVE.includes(state.astro.job?.status)) clearAstroJob();
   try {
     await selectAstroGroup(group);
     await showSequenceJob(astroSequence());
@@ -2949,8 +2956,10 @@ function updateWorkflow() {
   document.querySelector('#astro-result-actions').hidden = !finished;
   const empty = document.querySelector('#astro-result-empty');
   empty.hidden = finished;  // the frame always holds something: the stack, or why there is none yet
-  const emptyText = state.astro.loading ? 'Loading this sequence…'
-    : activeJob ? 'Stacking… the result shows here when it finishes.'
+  // However the burst was selected (the list, the rail, Review), the result follows it.
+  if (document.querySelector('#astro-tab').getAttribute('aria-selected') === 'true' && state.selectedGroupId !== state.astro.shownGroupId && !state.astro.loading) loadAstroSequences();
+  const emptyText = activeJob ? 'Stacking… the result shows here when it finishes.'
+    : state.astro.loading ? 'Loading this sequence…'
     : job ? 'This stack has no picture. The Siril log below says what happened.'
     : sequence ? 'No stack for this sequence yet. Tick its lights on the left and press Stack; the result shows here.' : 'Choose a sequence on the left; its newest stack shows here.';
   if (empty.textContent !== emptyText) empty.textContent = emptyText;

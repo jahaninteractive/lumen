@@ -5305,10 +5305,7 @@ const regression = `
   }
   if (scenario === 'astro-resume-done') {
     await load();
-    assert.equal(state.astro.job.status, 'succeeded', 'a finished stack comes back after a reload');
-    assert.equal(element('#astro-debrief').hidden, false, 'and so does its debrief');
-    assert.equal(element('#astro-next-settings').textContent, '5 s · f/4 · ISO 6400 · 25 lights');
-    assert.equal(stored['lumen-astro-job'], '7');
+    assert.equal(state.astro.job, null, 'a finished stack is shown by its sequence, never from memory');
     return;
   }
   if (scenario === 'astro-resume') {
@@ -5393,6 +5390,14 @@ const regression = `
     assert.equal(element('#astro-stack').hidden, true);
     assert.equal(element('#astro-add-next').hidden, true);
     assert.match(element('#astro-add-previous').textContent, /^Add the previous burst · 3 frames · /);
+    select.value = '1';
+    await select.listeners.change();
+    assert.equal(state.astro.job?.job_id, 7);
+    await inspect(state.groups[1].photos[0]);  // a burst chosen outside the list: the rail, or Review
+    assert.equal(element('#astro-stack').hidden, true, "the other burst's stack leaves at once");
+    for (let i = 0; i < 3; i++) await new Promise(setImmediate);
+    assert.equal(state.astro.job, null);
+    assert.equal(element('#astro-result-empty').textContent, 'No stack for this sequence yet. Tick its lights on the left and press Stack; the result shows here.');
     select.value = '1';
     await select.listeners.change();
     assert.equal(state.astro.job?.job_id, 7);
