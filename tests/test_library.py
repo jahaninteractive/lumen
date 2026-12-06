@@ -19,7 +19,7 @@ from PIL import Image
 from lumen.config import Settings
 from lumen.vocabulary import load_blocked as load_vocabulary_blocked, load_vocabulary
 from lumen.catalog import GroupFilters
-from lumen.library import Library, _stable_key
+from lumen.library import ASTRO_MIN_EXPOSURE_SECONDS, Library, _stable_key
 from lumen.previews import preview_version
 from lumen.omlx import AstroTriage, BurstCritique, BurstResponseError, Caption, CaptionResponseError, DigestNarrative
 from lumen import geonames as geonames_module
@@ -4599,7 +4599,7 @@ class LibraryTests(unittest.TestCase):
 
     def test_astro_triage_flags_from_metrics_without_a_model_and_cue_needs_a_majority(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory); self._lights(root, 3)
+            root = Path(directory); self._lights(root, 3, exposure="0")  # short frames: only triage could make the cue
             with Library(Settings(library_dir=root / "library")) as library:
                 library.import_path(root)
                 group = library.list_groups()[0]
@@ -4610,6 +4610,62 @@ class LibraryTests(unittest.TestCase):
                 self.assertFalse(triage["astro_cue"])
                 self.assertEqual([photo["id"]], [l["photo_id"] for l in triage["lights"] if l["flagged"]])
                 self.assertIsNone(triage["lights"][0]["sky"])
+
+    def _astro_burst(self, root, library, count=2, exposure="5"):
+        self._lights(root, count, exposure)
+        library.import_path(root)
+        group = next(group for group in library.list_groups() if len(group["photos"]) == count)
+        return sorted(photo["id"] for photo in group["photos"])
+
+    def _set_exposure(self, library, photo_id, seconds):
+        library.catalog.connection.execute("UPDATE photos SET exposure_seconds = ? WHERE id = ?", (seconds, photo_id))
+        library.catalog.connection.commit()
+
+    def test_burst_of_long_exposures_looks_astro_without_triage(self):
+        with tempfile.TemporaryDirectory() as directory, Library(Settings(library_dir=Path(directory) / "library")) as library:
+            ids = self._astro_burst(Path(directory), library)
+            self.assertTrue(library.astro_cue(ids))
+            self.assertEqual(1.0, ASTRO_MIN_EXPOSURE_SECONDS)
+
+    def test_one_short_frame_or_missing_exposure_is_not_astro(self):
+        with tempfile.TemporaryDirectory() as directory, Library(Settings(library_dir=Path(directory) / "library")) as library:
+            first, second = self._astro_burst(Path(directory), library)
+            for seconds in (0.5, None):
+                with self.subTest(seconds=seconds):
+                    self._set_exposure(library, second, seconds)
+                    self.assertFalse(library.astro_cue([first, second]))
+
+    def test_single_long_exposure_is_not_astro(self):
+        with tempfile.TemporaryDirectory() as directory, Library(Settings(library_dir=Path(directory) / "library")) as library:
+            ids = self._astro_burst(Path(directory), library, count=1, exposure="20")
+            self.assertFalse(library.astro_cue(ids))
+
+    def test_stack_frame_is_ignored_by_the_rule(self):
+        with tempfile.TemporaryDirectory() as directory, Library(Settings(library_dir=Path(directory) / "library")) as library:
+            stack, first, second = self._astro_burst(Path(directory), library, count=3)
+            library.catalog.append_event(stack, "stack_catalogued", {"job_id": 1})
+            self.assertEqual({stack}, library.stack_photo_ids())
+            self.assertFalse(library.astro_cue([stack, first]), "a stack and one light are not a sequence")
+            self._set_exposure(library, stack, None)
+            self.assertTrue(library.astro_cue([stack, first, second]), "the stack's own exposure is never read")
+            self.assertTrue(library.looks_astro(library.catalog.list_photos()))
+
+    def test_group_payload_carries_ended_at_and_is_stack(self):
+        with tempfile.TemporaryDirectory() as directory, Library(Settings(library_dir=Path(directory) / "library")) as library:
+            stack, first, second = self._astro_burst(Path(directory), library, count=3)
+            library.catalog.append_event(stack, "stack_catalogued", {"job_id": 1})
+            group = library.list_groups()[0]
+            self.assertEqual(max(photo["captured_at"] for photo in group["photos"]), group["ended_at"])
+            self.assertEqual({stack: True, first: False, second: False},
+                             {photo["id"]: photo["is_stack"] for photo in group["photos"]})
+
+    def test_straighten_auto_is_none_for_a_frame_in_an_astro_burst(self):
+        with tempfile.TemporaryDirectory() as directory, Library(Settings(library_dir=Path(directory) / "library")) as library, \
+                patch("lumen.library.analyze_faces", return_value=self.vision(-2.0)):
+            first, second = self._astro_burst(Path(directory), library)
+            self.assertEqual([None, None], [library.straighten_auto(photo_id) for photo_id in (first, second)])
+            self._set_exposure(library, second, 0.5)
+            self.assertEqual([2.0, 2.0], [library.straighten_auto(photo_id) for photo_id in (first, second)])
 
     def _burst(self, root, count=3):
         for index in range(count):

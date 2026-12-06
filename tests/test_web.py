@@ -915,6 +915,11 @@ class WebTests(unittest.TestCase):
             library.catalog.append_event(1, "imported", {"raw_warning": "Sony reduced-size lossless raw; darktable cannot decode it"})
         self.assertEqual(["Sony reduced-size lossless raw; darktable cannot decode it"], self.get_json("/api/photos/1")[1]["warnings"])
 
+    def test_javascript_burst_times_show_seconds_and_the_end_time(self):
+        javascript = (Path(__file__).resolve().parents[1] / "src" / "lumen" / "static" / "app.js").read_text()
+        self.assertIn("second: '2-digit'", javascript)
+        self.assertIn("group.ended_at", javascript)
+
     def test_javascript_inspector_explains_rank_within_burst(self):
         self.run_javascript_cleanup_regression("rank-explain")
 
@@ -2408,7 +2413,7 @@ console.log(JSON.stringify([
                 return AstroTriage("night_sky", 0.9, [], "{}")
 
         for index in range(3):
-            image = Image.new("RGB", (120, 90), (0, 0, index * 20)); exif = Image.Exif(); exif[36867] = f"2026:10:22 22:00:{index * 10:02d}"; exif[33434] = 15
+            image = Image.new("RGB", (120, 90), (0, 0, index * 20)); exif = Image.Exif(); exif[36867] = f"2026:10:22 22:00:{index:02d}"  # no exposure: only triage makes the cue
             image.save(self.root / f"l{index}.jpg", exif=exif)
         loaded = {"version": None, "default_model": None, "loaded_models": ["Qwen3-VL-8B-Instruct-4bit"]}
         with patch("lumen.library.get_server_status", return_value=loaded), patch("lumen.library.OmlxTagger", FakeTagger):
@@ -6064,7 +6069,7 @@ const regression = `
   if (scenario === 'bursts') {
     const tree = node => [node, ...(node.children || []).flatMap(tree)];
     const texts = node => tree(node).map(item => item.textContent);
-    groups = [{ ...group(1, [1, 2]), started_at: '2026-10-21T08:00:00+00:00' }, { ...group(2, [3]), started_at: '2026-10-21T09:30:00+00:00' }];
+    groups = [{ ...group(1, [1, 2]), started_at: '2026-10-21T08:00:00+00:00', ended_at: '2026-10-21T08:00:30+00:00' }, { ...group(2, [3]), started_at: '2026-10-21T09:30:00+00:00' }];
     await load();
     const sections = () => element('#contact-sheet').children;
     assert.deepEqual(sections().map(section => [section.tagName, section.className, section.dataset.burst]), [['SECTION', 'burst', 1], ['SECTION', 'burst burst-single', 2]], 'a one-frame burst flows beside other singles');
@@ -6075,7 +6080,8 @@ const regression = `
     }
     const headerText = texts(sections()[0]).join(' ');
     for (const text of ['Burst 1', '2 frames', 'best photo-1.jpg']) assert.ok(headerText.includes(text), headerText);
-    assert.ok(headerText.includes(new Date(groups[0].started_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })), 'the header shows the local start time: ' + headerText);
+    assert.ok(headerText.includes(new Date(groups[0].started_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'medium' })), 'the header shows the local start time with seconds: ' + headerText);
+    assert.ok(headerText.includes(' – ' + new Date(groups[0].ended_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })), 'and its end time: ' + headerText);
     assert.equal(document.querySelectorAll('.frame').length, 3, 'frames stay as buttons inside their burst sections');
     assert.ok(document.querySelectorAll('.frame').every(card => card.parent.parent === sections()[Number(card.dataset.group) - 1]));
     const rows = tree(element('#batch-list')).filter(node => node.className === 'batch-row');

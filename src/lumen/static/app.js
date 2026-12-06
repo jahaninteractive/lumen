@@ -404,7 +404,15 @@ function allRejected(group) {
 function startTime(group, withDate = false) {
   if (!group.started_at) return null;
   const date = new Date(group.started_at);
-  return withDate ? date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return withDate ? date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'medium' }) : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+// A multi-frame burst's start with date, then its last frame's time when that differs: "6 Dec 2026, 22:00:00 – 22:00:30".
+function burstSpan(group) {
+  const start = startTime(group, true);
+  const end = start && group.ended_at && group.ended_at !== group.started_at
+    ? new Date(group.ended_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : null;
+  return end ? `${start} – ${end}` : start;
 }
 
 // What a burst lacks that later steps need: a place or fix on any frame (map, exports' GPS), a capture time on every frame (day filter, track geotagging).
@@ -416,7 +424,7 @@ function missingFacts(group) {
 // The header line of a burst: what is known, then what is missing in the danger colour (the words carry it, not the colour).
 function fillBurstFacts(facts, group) {
   const known = (group.frame_count === 1 ? [startTime(group)]  // the day heading in the rail carries the date; the tile names the frame
-    : [frameCount(group.frame_count), startTime(group, true), bestFrame(group) ? `best ${bestFrame(group).name}${bestFrame(group).model_pick ? " (model's pick)" : ''}` : null]).filter(Boolean).join(' · ');
+    : [frameCount(group.frame_count), burstSpan(group), bestFrame(group) ? `best ${bestFrame(group).name}${bestFrame(group).model_pick ? " (model's pick)" : ''}` : null]).filter(Boolean).join(' · ');
   const missing = Object.assign(document.createElement('span'), { className: 'burst-missing', textContent: missingFacts(group).join(' · ') });
   facts.textContent = known;  // drops the previous note with it
   if (missing.textContent) facts.append(known ? ' · ' : '', missing);

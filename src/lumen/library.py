@@ -77,6 +77,7 @@ def _coordinated(method):
 ONLINE_PARALLEL = 4  # frames a batch job has with the Online engine at once
 
 ASTRO_SKIES = {"night_sky", "aurora", "milky_way"}  # the triage classes that make a frame astro
+ASTRO_MIN_EXPOSURE_SECONDS = 1.0  # a burst whose frames are all this long or longer looks like astro
 
 _ABSOLUTE_PATH = re.compile(r"'?/[^\s'\"]+'?")
 
@@ -769,7 +770,7 @@ class Library:
             if not worker._tag_needed(photo.id, retag=retag):
                 return ("skipped",)
             worker.tag_photo(photo.id, tagger, job_id=job.id)  # A model failure appends tag_failed itself.
-            if photo.exposure_seconds is not None and photo.exposure_seconds >= 1.0:
+            if photo.exposure_seconds is not None and photo.exposure_seconds >= ASTRO_MIN_EXPOSURE_SECONDS:
                 try:  # A long exposure is also triaged; a triage failure never fails the tag.
                     worker._triage_one(photo, tagger, job_id=job.id)
                 except Exception as error:
@@ -1133,16 +1134,41 @@ class Library:
     def _sky(self, photo_id: int) -> str | None:
         return ((self.catalog.get_tags(photo_id) or {"data": {}})["data"].get("sky") or {}).get("class")
 
-    def astro_cue(self, photo_ids: Sequence[int]) -> bool:
-        """True when stored triage says more than half these frames are night sky, aurora, or Milky Way."""
-        skies = [self._sky(photo_id) for photo_id in photo_ids]  # ponytail: per-photo tag reads; batch with json_extract if the sheet slows
+    def stack_photo_ids(self) -> set[int]:
+        """Frames that are catalogued astro stacks (a stack_catalogued event); their EXIF is a light's."""
+        return {row[0] for row in self.catalog.connection.execute(
+            "SELECT DISTINCT photo_id FROM provenance WHERE kind = 'stack_catalogued' AND photo_id IS NOT NULL")}
+
+    def looks_astro(self, photos: Sequence, stacks: set[int] | None = None) -> bool:
+        """At least two frames that are not stacks, every one exposed ASTRO_MIN_EXPOSURE_SECONDS or longer."""
+        stacks = self.stack_photo_ids() if stacks is None else stacks
+        rows = [(photo.id, photo.exposure_seconds) if isinstance(photo, Photo) else (photo["id"], photo["exposure_seconds"])
+                for photo in photos]  # a Photo, a group's photo dict or a catalog row
+        exposures = [seconds for photo_id, seconds in rows if photo_id not in stacks]
+        return len(exposures) >= 2 and all(seconds is not None and seconds >= ASTRO_MIN_EXPOSURE_SECONDS
+                                           for seconds in exposures)
+
+    def _photo_rows(self, where: str, params: Sequence) -> list:
+        return self.catalog.connection.execute(f"SELECT id, exposure_seconds FROM photos WHERE {where}", params).fetchall()
+
+    def astro_cue(self, photo_ids: Sequence[int], stacks: set[int] | None = None) -> bool:
+        """True when these frames, stacks aside, pass looks_astro, or stored triage says more than half of them are
+        night sky, aurora, or Milky Way."""
+        stacks = self.stack_photo_ids() if stacks is None else stacks
+        ids = [photo_id for photo_id in photo_ids if photo_id not in stacks]
+        if self.looks_astro(self._photo_rows(f"id IN ({','.join('?' * len(ids))})", ids), stacks):
+            return True
+        skies = [self._sky(photo_id) for photo_id in ids]  # ponytail: per-photo tag reads; batch with json_extract if the sheet slows
         return sum(sky in ASTRO_SKIES for sky in skies) * 2 > len(skies)
 
     def straighten_auto(self, photo_id: int) -> float | None:
         """The straighten_deg that levels this frame's measured horizon, or None: no clear horizon, or an astro frame
-        (triaged as sky, or a light in a stack), whose horizon is the photographer's to set."""
+        (triaged as sky, a light in a stack, or in a burst that looks_astro), whose horizon is the photographer's to set."""
         if self._sky(photo_id) in ASTRO_SKIES or self.catalog.connection.execute(
                 "SELECT 1 FROM provenance WHERE photo_id = ? AND kind = 'astro_stacked' LIMIT 1", (photo_id,)).fetchone():
+            return None
+        if self.looks_astro(self._photo_rows(
+                "group_id = (SELECT group_id FROM photos WHERE id = ?) AND group_id IS NOT NULL", (photo_id,))):
             return None
         return straighten_from_horizon(self.catalog.horizon_for(photo_id))
 
@@ -1461,7 +1487,16 @@ class Library:
             raise
 
     def list_groups(self, filters: GroupFilters | None = None) -> list[dict]:
-        return self.catalog.list_groups(filters)
+        """Catalog groups, each with ended_at (its latest non-stack capture time, unfiltered) and is_stack per frame."""
+        groups, stacks = self.catalog.list_groups(filters), self.stack_photo_ids()
+        ended = dict(self.catalog.connection.execute(
+            "SELECT group_id, MAX(captured_at) FROM photos WHERE group_id IS NOT NULL AND id NOT IN "
+            "(SELECT photo_id FROM provenance WHERE kind = 'stack_catalogued' AND photo_id IS NOT NULL) GROUP BY group_id"))
+        for group in groups:
+            group["ended_at"] = ended.get(group["id"])
+            for photo in group["photos"]:
+                photo["is_stack"] = photo["id"] in stacks
+        return groups
 
     def belongs_with(self, photo_id: int, filters: GroupFilters | None = None) -> dict:
         """Advisory: the nearby bursts (same camera, within BELONGS_WITH_WINDOW_SECONDS) whose frames look most like
@@ -1811,7 +1846,7 @@ class Library:
         return result
 
     def _group(self, group_id: int) -> dict | None:
-        return next((group for group in self.catalog.list_groups() if group["id"] == group_id), None)
+        return next((group for group in self.list_groups() if group["id"] == group_id), None)
 
     @staticmethod
     def _critique(group_id: int, frame: dict, details: dict) -> dict:

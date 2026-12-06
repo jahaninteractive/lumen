@@ -378,9 +378,9 @@ def make_server(settings: Settings, host: str = "127.0.0.1", port: int = 8765) -
                 with Library(settings) as library:
                     # Rejected frames are fetched so an all-rejected burst stays listed and its counts cover them.
                     groups = _serializable_groups(library.list_groups(replace(filters, show_rejected=True)))
-                    frame_counts = library.catalog.group_frame_counts()
-                    for group in groups:  # Advisory text cue from stored triage; never a model call or mode switch.
-                        group["astro_cue"] = library.astro_cue([photo["id"] for photo in group["photos"]])
+                    frame_counts, stacks = library.catalog.group_frame_counts(), library.stack_photo_ids()
+                    for group in groups:  # Advisory cue from exposures or stored triage; never a model call or mode switch.
+                        group["astro_cue"] = library.astro_cue([photo["id"] for photo in group["photos"]], stacks)
                         for photo in group["photos"]:  # Why each frame matched the find text; always present.
                             photo["matched"] = library.catalog.match_terms(photo["id"], filters.text) if filters.text else []
                     payload = {"photo_count": library.photo_count(), "counts": library.catalog.group_counts(filters),
