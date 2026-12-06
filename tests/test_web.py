@@ -7400,6 +7400,10 @@ vm.runInNewContext(harness + fs.readFileSync(process.argv[1], 'utf8') + regressi
         self.assertRegex(styles, r"\.astro-result-scroll \{[^}]*position: absolute[^}]*overflow-y: auto")
         self.assertRegex(styles, r'#astro-stack-link\[aria-busy="true"\] img \{ display: none')
         self.assertIn("frame.setAttribute('aria-busy', 'true')", javascript, "the previous stack's picture is hidden while the new one loads")
+        choose = javascript[javascript.index("async function chooseSequence"):]
+        self.assertLess(choose.index("clearAstroJob()"), choose.index("await selectAstroGroup(group)"), "the old stack leaves before the new burst is read")
+        self.assertIn("empty.hidden = finished", javascript, "a running or failed stack still fills the frame with words")
+        self.assertIn("Stacking… the result shows here when it finishes.", javascript)
 
     def test_javascript_stack_button_prepares_then_runs_with_confirmed_true(self):
         javascript = (Path(__file__).resolve().parents[1] / "src" / "lumen" / "static" / "app.js").read_text()

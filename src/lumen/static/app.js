@@ -4,7 +4,7 @@ const state = {
   groups: [], photoCount: 0, selectedId: null, selectedGroupId: null, status: null, profile: null, acting: false, composition: null, critique: null, recommendedCropId: null, compositionRequest: 0, reviewRequest: 0,
   rejectSuggestions: [], job: null, jobTimer: null, jobRequest: 0, details: null, rejectedCount: 0, keeperCount: 0, shown: 200, focusedId: null, compare: [],
   // rail: the rail's shown state held while Astro has it hidden (null off Astro); shownGroupId: whose stack the result column shows.
-  astro: { job: null, folders: { darks: null, flats: null, biases: null }, lightsKey: null, triage: null, sequences: [], rail: null, shownGroupId: null },
+  astro: { job: null, folders: { darks: null, flats: null, biases: null }, lightsKey: null, triage: null, sequences: [], rail: null, shownGroupId: null, loading: false },
   // Develop holds only the fields the photographer touched; saved is the last body the server was given.
   develop: { photoId: null, fields: {}, saved: '{}', ready: false, neutral: null, defaults: {}, supported: {}, native: null, zoomShown: false, histogram: {}, controller: null, drag: null, beforeAdvice: null, advice: null, straightenAuto: null, measuring: null },
   mergeSelection: new Set(), mergeAnchor: null, clearedFrames: 0,
@@ -2743,8 +2743,17 @@ function selectAstroGroup(group) {
 async function chooseSequence(id) {
   const group = state.groups.find(item => item.id === id);
   if (!group) throw new Error("Review's filters hide this burst; clear them in Review to stack it");
-  await selectAstroGroup(group);
-  await showSequenceJob(astroSequence());
+  // The stack on show leaves at once: selecting the burst reads its frames first, and the old picture must not sit
+  // under the new sequence while that happens. A running stack stays, as showSequenceJob keeps it.
+  const leaving = id !== state.astro.shownGroupId && !JOB_ACTIVE.includes(state.astro.job?.status);
+  state.astro.loading = leaving;
+  if (leaving) clearAstroJob();
+  try {
+    await selectAstroGroup(group);
+    await showSequenceJob(astroSequence());
+  } finally {
+    state.astro.loading = false;
+  }
 }
 for (const side of ['previous', 'next']) {
   const button = document.querySelector(`#astro-add-${side}`);
@@ -2939,8 +2948,12 @@ function updateWorkflow() {
   document.querySelector('#remove-astro-tiff').disabled = state.busy || !finished || tiffGone;
   document.querySelector('#astro-result-actions').hidden = !finished;
   const empty = document.querySelector('#astro-result-empty');
-  empty.hidden = Boolean(job);
-  empty.textContent = sequence ? 'No stack for this sequence yet. Tick its lights on the left and press Stack; the result shows here.' : 'Choose a sequence on the left; its newest stack shows here.';
+  empty.hidden = finished;  // the frame always holds something: the stack, or why there is none yet
+  const emptyText = state.astro.loading ? 'Loading this sequence…'
+    : activeJob ? 'Stacking… the result shows here when it finishes.'
+    : job ? 'This stack has no picture. The Siril log below says what happened.'
+    : sequence ? 'No stack for this sequence yet. Tick its lights on the left and press Stack; the result shows here.' : 'Choose a sequence on the left; its newest stack shows here.';
+  if (empty.textContent !== emptyText) empty.textContent = emptyText;
   document.querySelector('#astro-files').hidden = !job;
   const pick = group?.photos.find(item => item.id === group.automatic_pick_id);
   document.querySelector('#astro-pick-note').hidden = !(finished && pick?.is_stack && sequence?.job_id === job.job_id);
