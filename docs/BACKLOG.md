@@ -2,6 +2,13 @@
 
 Deferred items with a known reason. Each entry says what, why it was deferred, and the trigger for picking it up. Keep `docs/HANDOFF.md` as the status ledger; this file only holds work nobody is doing yet.
 
+## From the 2026-12-06 astro workflow work
+
+- **Stacks made before 0.14.0 stay in a burst of their own.** Only a restack of the same lights moves one into its lights' burst as the pick; no one-off move of the real catalog was made (a handful of frames, against the risk). Trigger: the photographer wants an older stack to be its burst's pick without restacking.
+- **TIFFs and job folders are never pruned automatically.** Remove TIFF is by hand, one stack at a time, and old job folders are never removed. Trigger: the astro output folder grows enough to be noticed, or the photographer asks for a sweep.
+- **A sequence Review's filters hide cannot be chosen in Astro.** It is listed (the list ignores the filters) but choosing it refuses with "Review's filters hide this burst; clear them in Review to stack it", because the lights come from Review's loaded groups. Trigger: the photographer hits that message.
+- **Review scrolling back to an earlier frame after stacking.** Reported once; not reproduced in four attempts (Open in Review from Astro, with network latency, after a simulated stack end, hand scrolling with a job polling); Safari not tried. The one mismatch found, keyboard focus left on the earlier frame after choosing a sequence, was fixed in 0.14.0. Trigger: the photographer sees Review scroll back to an earlier frame again; note the browser and what was running.
+
 ## From the 2026-12-04 astro stack in the catalog work
 
 - A position or place typed on the stack's own frame is replaced by the first light's on a restack of the same lights (the re-import reads the new file, which carries none). Trigger: the photographer types one on a stack and restacks.
@@ -15,7 +22,7 @@ Deferred items with a known reason. Each entry says what, why it was deferred, a
 
 - **Subject-aware crop candidates on a straightened frame.** `Library.crop_candidates` skips them, because the subject regions are measured on the unturned frame. Transform the regions through the turn and the `composition.straightened_box` crop instead. Trigger: the photographer misses them on a straightened frame.
 - **Crop candidates count the header's size, not the decoded one.** Candidates and their megapixels use the file header's size (3584x2560 on one Sony sample) where the raw developer decodes 3504x2336. Predates straightening. Trigger: a crop or its megapixel figure visibly off on such a file.
-- **A night frame never triaged or stacked is not known to be astro.** `Library.straighten_auto` only knows a frame is astro from sky triage or a stack, so Auto and the cull job's measured-angle fallback may offer such a frame an angle. Trigger: an angle offered on a night frame.
+- **A night frame never triaged or stacked is not known to be astro.** Closed for sequences in 0.14.0: a frame in a burst of two or more exposures of a second or longer gets no angle. Still open for a lone night frame or a sequence shot faster than a second. Trigger: an angle offered on such a frame.
 - **Pick and develop every burst without a review model.** `Library.start_cull_job` accepts `review=None` (it then applies stored advice and measured angles only), but the web route and the Assist button still need a loaded review model. Decide whether the button should run that way. Trigger: the photographer asks for levelling without an engine.
 - **Draw horizon's Escape outside the Develop panel.** With focus outside the panel, Escape closes the frame view instead of only cancelling the draw. Trigger: next change to the frame view's keys.
 - **A run without the Vision helper drops the horizon.** It stores an empty measurement over an earlier one, as it already does for faces. Trigger: a frame that had a measurement loses it.

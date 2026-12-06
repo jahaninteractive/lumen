@@ -5,6 +5,10 @@ Versions follow `MAJOR.MINOR.PATCH`. The version lives in
 UI, in `lumen --version`, and as `version` in `lumen doctor --json` and
 `GET /api/status`.
 
+## 0.14.0 (2026-12-06)
+
+- Astro workflow. A burst of two or more exposures of a second or longer is marked astro as soon as it is imported, with no model. The Astro tab is two columns: on the left a list of the sequences (whatever Review's filters say), each light as a thumbnail with its time to the second, **Add the previous/next burst** when the burst beside it is the same camera within ten minutes, and one **Stack n lights** button that prepares and runs at once (the confirm tick and the separate Prepare and Run buttons are gone); on the right the sequence's newest stack, with Stack brightness, Look at the stack, Open in Review and **Remove TIFF**. A finished stack joins its lights' burst as the pick, so All keepers tags and exports it in place of a light, and a stack is never listed or stacked as a light. Remove TIFF deletes only the stack's 16-bit TIFF (`POST /api/astro/jobs/<id>/remove-tiff`); after that a new brightness needs a new stack. The batch rail folds away while Astro is open and comes back as it was. Burst headers show seconds and the last frame's time. Choosing a sequence moves Review's keyboard focus to it.
+
 ## 0.13.0 (2026-12-06)
 
 - An astro stack's JPEG brightness is a choice: **Brightness** (Darker, Normal, Brighter; Normal by default and a little brighter than 0.12.1's) under the Astro tab's Options, and `lumen astro prepare --brightness`. A finished stack's **Stack brightness** stretches its JPEG again from the TIFF without restacking (`POST /api/astro/jobs/<id>/brightness`); a catalogued stack frame follows, keeping its tags and caption. The TIFF is unchanged.

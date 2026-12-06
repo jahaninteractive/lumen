@@ -1153,33 +1153,53 @@ original. Frames whose original changed since import are skipped and logged.
 
 ![The Astro tab after a four-light stack: the debrief says the exposures ran past the star-trail limit, SteadyShot was on and no darks were used, and proposes next time's settings beside the stretched preview.](images/astro.jpg)
 
-The **Astro** tab turns the selected batch into one managed Siril stack. Lumen
+The **Astro** tab turns a night's sequence into one managed Siril stack. Lumen
 never changes the originals: it links the chosen lights into
 `<library>/outputs/astro/<job-id>/`, writes a fixed `stack.ssf` script plus a
 `manifest.json` that records every frame's size, modification time, and SHA-256,
 and runs the vendored or installed `siril-cli` with that folder as its only
 working directory.
 
-1. Select a frame from the night's batch and open **Astro**. Every light in the
-   batch is listed with a checkbox; untick frames with trails or clouds. At
-   least two lights must remain.
-2. Optionally choose dark, flat, and bias folders with the macOS folder picker.
-   Folders are read non-recursively; missing, empty, or single-frame sets add a
-   warning but never block the stack (Siril 1.4 cannot build a sequence from one
-   frame). Warnings always start with the word *Warning*, so they do not rely on
-   colour.
+Lumen spots a sequence when you import it, from the shutter time alone: a
+burst of two or more frames, every one exposed for a second or longer, is
+marked astro. No model is involved. A long-exposure burst that is not sky
+(light trails, a waterfall) is marked too, and astro shot faster than a second
+(the moon, a bright aurora) is not; you can still stack any burst you select.
+Burst headers in Review show their times to the second, and a burst of several
+frames shows when its last frame was taken.
 
-   **Darks** are taken with the lens cap on, at the lights' exposure and ISO.
+While Astro is open the batch list on the left folds away to its narrow strip,
+so the tab has the width. The strip's amber **Batches** button brings it back
+until you leave the tab; leaving Astro puts the list back as it was, and your
+own choice to keep it hidden is not changed.
 
-   **Flats** are taken of an evenly lit target at the lights' aperture and
-   focus.
+The tab has two columns: setting up on the left, the result on the right.
 
-   **Biases** are taken with the lens cap on, at the fastest shutter speed.
-
-3. Choose a **Recipe**: **Tracked** (global star alignment, the default) or
-   **Untracked wide-field** (two-pass alignment that keeps only the area common
-   to every frame, for untracked tripod shots). The CLI takes
-   `--recipe tracked|untracked`.
+1. **Sequence.** Open **Astro** and choose a sequence from **Bursts that look
+   like astro**: each reads its day, first and last light's times, the number
+   of lights, and "stacked" when it has a stack already. The list ignores
+   Review's filters, and the burst you had selected in Review is chosen for
+   you even when it is not in the list. A sequence Review's filters hide is
+   listed but cannot be chosen ("Review's filters hide this burst; clear them
+   in Review to stack it"). Under the list, one line gives the lights, the
+   exposure, and the first light's aperture, ISO and focal length (read from
+   its EXIF). Choosing a sequence also selects it in Review, so Review opens on
+   it and the arrow keys move from there.
+2. **Lights.** Every light is a thumbnail with its time, each with a tick
+   box; untick frames with trails or clouds. At least two lights must remain.
+   **Triage lights** asks the fast model which frames have cloud, trailing or
+   no sky; a flagged light is outlined and says why under it, and
+   **Leave out flagged (n)** unticks them after asking. Nothing is unticked
+   until you say so.
+3. **Add the next or previous burst.** A sequence often breaks into two bursts
+   when you paused. When the burst just after (or before) is from the same
+   camera, within ten minutes and also looks like astro, a button offers it
+   with its frame count, its times, and whether the exposure, ISO and aperture
+   match ("same settings", or which differ). Pressing it merges the two bursts
+   into one; nothing is merged unless you press it.
+4. **Stack.** Choose the **Mount**: **Tracked** (global star alignment, the
+   default) or **Tripod (untracked)** (two-pass alignment that keeps only the
+   area common to every frame). The CLI takes `--recipe tracked|untracked`.
 
    Under **Options**, two tick boxes and a choice the browser remembers:
    - **Camera white balance** (ticked at first): the stack gets the white
@@ -1188,6 +1208,11 @@ working directory.
      monochrome DNG) stacks unbalanced, with the warning "No white balance
      could be read from <name>; colour was left unbalanced." The CLI takes
      `--no-white-balance` to turn it off.
+   - **Brightness** (Normal at first; Darker, Normal or Brighter): how far the
+     JPEG is stretched. The stretch lifts the whole frame's median, so a frame
+     that is mostly sky looks right at Normal, and one that is mostly dark
+     ground may want Brighter. The TIFF is linear whatever you choose. The CLI
+     takes `--brightness darker|normal|brighter`.
    - **Sharp foreground (stacks the ground separately; for tripod shots)**
      (not ticked at first): the frames are also stacked without alignment, so
      the ground stays sharp, and Lumen finds where the stars are to blend that
@@ -1200,62 +1225,95 @@ working directory.
      to check, and the remedy is to stack again with Sharp foreground off. A
      set with no ground is left as the aligned stack ("No ground was found;
      the stack was left as it was."). A foreground stack keeps the full frame,
-     so the Untracked recipe's uneven edge strip is not cropped away; crop it
+     so the untracked recipe's uneven edge strip is not cropped away; crop it
      yourself. The stack takes about two and a half times as long. The CLI
      takes `--foreground`.
-   - **Brightness** (Normal at first; Darker, Normal or Brighter): how far the
-     preview JPEG is stretched. The stretch lifts the whole frame's median, so
-     a frame that is mostly sky looks right at Normal, and one that is mostly
-     dark ground may want Brighter. The TIFF is linear whatever you choose. The
-     CLI takes `--brightness darker|normal|brighter`.
-4. Choose **Where you shot**: Dark site, City or light pollution, Ship or
-   boat, or Handheld. It changes only the debrief's advice (ship and handheld cap the
-   exposure and suggest the Untracked recipe), never the stack, and the browser
-   remembers it.
-5. Tick the confirmation checkbox, then **Prepare stack**. The panel shows the
-   job number, counts of lights, excluded lights, and calibration frames, the
-   warnings, and the managed manifest and log paths. Nothing runs yet.
-6. **Run stack** starts Siril. One heavy job runs at a time; a second run
-   returns a clear conflict. Progress is announced and polled only while the job
-   is queued or running. **Cancel stack** stops only this job's Siril process and
-   can never produce a result.
-7. On success the job folder holds the linear 16-bit RGB TIFF (star-aligned,
-   sigma rejection, `-rgb_equal` unless camera white balance was applied)
-   and `preview.jpg`, Siril's auto-stretch of
-   it. Both carry the first light's EXIF and maker notes and are named from
-   the EXIF, for example
+
+   **Calibration frames** (folded away; its heading says which are set)
+   holds optional dark, flat, and bias folders, chosen with the macOS folder
+   picker. Folders are read non-recursively; missing, empty, or single-frame
+   sets add a warning but never block the stack (Siril 1.4 cannot build a
+   sequence from one frame). Warnings always start with the word *Warning*,
+   so they do not rely on colour.
+
+   **Darks** are taken with the lens cap on, at the lights' exposure and ISO.
+
+   **Flats** are taken of an evenly lit target at the lights' aperture and
+   focus.
+
+   **Biases** are taken with the lens cap on, at the fastest shutter speed.
+
+5. Press **Stack n lights**. Pressing it is your go-ahead: Lumen prepares the
+   job and starts Siril at once. Warnings (no darks, trailing lights, no white
+   balance read) are listed under the button and never stop the stack; Cancel
+   is beside it. One heavy job runs at a time; a second returns a clear
+   conflict. Progress is announced and polled only while the job is queued or
+   running. **Cancel stack** stops only this job's Siril process and can never
+   produce a result. While a stack runs, the sequence and its lights are
+   locked.
+6. **The result.** The right column shows the chosen sequence's newest stack
+   (stacks made before this version are found too), or says there is none
+   yet. On success the job folder holds a linear 16-bit RGB TIFF
+   (star-aligned, sigma rejection, `-rgb_equal` unless camera white balance
+   was applied) and a JPEG of Siril's stretch of it, which is the picture you
+   see; it opens full size in a new tab. Both carry the first light's EXIF and
+   maker notes and are named from the EXIF, for example
    `2026-10-18_2129_ILCE-7CM2_28mm_f4_4x15s_ISO3200.tif` (date, time, camera,
    focal length, aperture, count x exposure, ISO; mixed exposures read as a
-   range such as `13-20s`). The preview sits beside the debrief and opens full
-   size in a new tab; **Stack brightness** beside **Look at the stack**
-   stretches the JPEG again from the TIFF at Darker, Normal or Brighter in a
-   few seconds, without stacking again (the TIFF is only read; a stack made
-   before Lumen 0.13.0 shows "As stacked" until you choose). If the stack is in
-   the catalog, its frame follows the new JPEG and keeps its tags and caption;
-   a saved crop is dropped. **Show job folder in Finder** selects the TIFF. The TIFF
-   is linear and looks dark until stretched in Siril or another editor.
-   Provenance (`astro_stacked`) is recorded for every light and in each
-   light's sidecar.
+   range such as `13-20s`). Under the picture, one row:
+   - **Stack brightness** stretches the JPEG again from the TIFF at Darker,
+     Normal or Brighter in a few seconds, without stacking again (the TIFF is
+     only read; a stack made before Lumen 0.13.0 shows "As stacked" until you
+     choose). The stack's frame in Review follows the new JPEG and keeps its
+     tags and caption; a saved crop is dropped.
+   - **Look at the stack** and **Open in Review** (below).
+   - **TIFF <size>** and **Remove TIFF**. You may never use the TIFF, and at
+     hundreds of megabytes each they add up. Remove TIFF asks once ("Remove
+     the <size> TIFF? Changing this stack's brightness will then need a new
+     stack."), then deletes the TIFF and nothing else: the JPEG, its frame in
+     Review, the debrief and the job folder stay. The row then reads "TIFF
+     removed" and Stack brightness is greyed out. Lumen never removes a TIFF
+     or an old job folder by itself.
+
+   **Siril log and job folder** (folded away) holds the warnings, the
+   manifest, log and result paths, the log's last lines, and **Show job
+   folder in Finder**, which selects the TIFF. The TIFF is linear and looks
+   dark until stretched in Siril or another editor. Provenance
+   (`astro_stacked`) is recorded for every light and in each light's sidecar.
 
 ### The stack in Review
 
-A finished stack's JPEG becomes a frame in the catalog, in a burst of its own
-beside its lights' burst (it carries the first light's capture time, camera
-and any position). Tag it, caption it, give it a place and export it like any
-frame; a full export with no crop or watermark is the JPEG's own bytes. It is
-catalogued where it lies in the job folder, and Remove or Clear on it never
-deletes that file. The TIFF stays in the job folder and is never catalogued.
-**Open in Review**, beside **Look at the stack**, shows the frame in Review on
-its own (Reset clears the filter); for a stack made before Lumen 0.12.0 it
-adds the frame first. Stacking exactly the same lights again replaces the
-frame's picture and keeps its tags and caption; a saved crop is dropped, since
-the new stack may be another size. A stack of different lights is a new frame
-beside the old one. The route is `POST /api/astro/jobs/<id>/catalogue`.
+A finished stack's JPEG becomes a frame in the catalog, in its lights' burst,
+and it becomes that burst's pick. It carries the first light's capture time,
+camera and any position. Because "All keepers" means each burst's pick plus
+every flagged frame, tagging or exporting All keepers now takes the stack in
+place of a raw light; a light you flagged yourself is still a keeper, and you
+can pick another frame by hand, which Lumen leaves alone. The Astro tab says
+"This stack is the pick for its burst. All keepers will tag and export it in
+place of a light." while that is so. A stack is never offered as a light,
+triaged, critiqued or picked by the cull job. Tag it, caption it, give it a
+place and export it like any frame; a full export with no crop or watermark
+is the JPEG's own bytes. It is catalogued where it lies in the job folder, and
+Remove or Clear on it never deletes that file. The TIFF is never catalogued.
+**Open in Review** shows the frame in Review on its own (Reset clears the
+filter); for a stack made before Lumen 0.12.0 it adds the frame first.
+Stacking exactly the same lights again replaces the frame's picture and keeps
+its tags, caption and whether it is the pick; a saved crop is dropped, since
+the new stack may be another size. A stack of different lights from the same
+burst is a new frame and becomes the pick; the older stack stays in the burst.
+If none of the lights is still in the catalog, the stack gets a burst of its
+own. Stacks made before 0.14.0 stay in their own burst until you stack the
+same lights again, which moves them in. The route is
+`POST /api/astro/jobs/<id>/catalogue`.
 
 ### Debrief
 
-After a run that reached Siril, succeeded or failed, the panel shows a
-**Debrief** with three parts: **What happened** (registration, rejected frames,
+After a run that reached Siril, succeeded or failed, the right column has a
+folded **Debrief** whose heading counts the lights stacked and the things to
+try. Inside, **Where you shot** (Dark site, City or light pollution, Ship or
+boat, or Handheld; the browser remembers it) changes only the advice (ship and
+handheld cap the exposure and suggest the untracked recipe), never the stack.
+Then three parts: **What happened** (registration, rejected frames,
 trailing, missing calibration, SteadyShot left on), **Try now** (what to change
 on this stack), and **Next time** (exposure, ISO, light and dark counts and
 SteadyShot for the place you chose). Lumen's own rules write it from the
@@ -1275,7 +1333,7 @@ often several gigabytes, is deleted after the run, but only once
 Failed, cancelled, and interrupted jobs keep their `manifest.json` and
 `siril.log` in the job folder so you can review the exact command and Siril
 output; the log tail is shown in the panel. If Lumen restarts mid-job the job is
-marked *interrupted*; prepare a new one. The browser remembers an active job
+marked *interrupted*; press Stack again. The browser remembers an active job
 number so reloading the page resumes watching it.
 
 Equivalent CLI commands:
