@@ -2732,10 +2732,15 @@ sequenceSelect.addEventListener('change', () => {
   const id = Number(sequenceSelect.value);  // read before astroAction's redraw puts the shown sequence back
   return id ? astroAction('Choose sequence', () => chooseSequence(id)) : undefined;
 });
+// The one place Astro selects a burst for Review: keyboard focus follows, so Review opens on it and arrows move from it.
+function selectAstroGroup(group) {
+  if (group.photos[0]) focusFrame(group.photos[0].id, false);
+  return selectGroup(group);
+}
 async function chooseSequence(id) {
   const group = state.groups.find(item => item.id === id);
   if (!group) throw new Error("Review's filters hide this burst; clear them in Review to stack it");
-  await selectGroup(group);
+  await selectAstroGroup(group);
   await showSequenceJob(astroSequence());
 }
 for (const side of ['previous', 'next']) {
@@ -2747,8 +2752,8 @@ for (const side of ['previous', 'next']) {
     state.selectedId = null;
     state.selectedGroupId = result.group_id;
     await load();
-    const first = state.groups.find(group => group.id === result.group_id)?.photos[0];
-    if (first) await inspect(first);
+    const merged = state.groups.find(group => group.id === result.group_id);
+    if (merged) await selectAstroGroup(merged);
     await loadAstroSequences();
     announce(`${lightsText(neighbour.light_count)} added to the sequence`);
   }));

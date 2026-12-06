@@ -5387,6 +5387,7 @@ const regression = `
     select.value = '2';
     await select.listeners.change();
     assert.equal(state.selectedGroupId, 2, 'choosing a sequence selects its burst');
+    assert.equal(state.focusedId, 4, "Review's keyboard focus follows the chosen sequence, so Review opens on it");
     assert.equal(element('#stack-astro').textContent, 'Stack 2 lights');
     assert.equal(state.astro.job, null, 'a sequence with no stack empties the result column');
     assert.equal(element('#astro-stack').hidden, true);
@@ -5399,6 +5400,7 @@ const regression = `
     await next.listeners.click();
     assert.deepEqual(mergePosts, [{ group_ids: [1, 2] }]);
     assert.equal(state.selectedGroupId, 1, 'the merged burst stays selected');
+    assert.equal(state.focusedId, 1, 'focus stays with the merged burst');
     assert.equal(select.value, '1');
     assert.equal(sequenceGets.at(-1), '/api/astro/sequences?group_id=1');
     assert.equal(next.hidden, true);
