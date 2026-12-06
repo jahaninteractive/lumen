@@ -2596,9 +2596,12 @@ function setAstroJob(job) {
     const url = `/astro/${job.job_id}/preview`;
     const image = document.querySelector('#astro-stack-image');
     if ((image.getAttribute('src') || '').split('?')[0] !== url) {  // polling repeats; reload the 6 MB JPEG only for a new job
+      const frame = document.querySelector('#astro-stack-link');
+      frame.setAttribute('aria-busy', 'true');  // the old picture is not shown while the new one loads
+      image.onload = image.onerror = () => frame.removeAttribute('aria-busy');
       image.src = url;
       image.alt = `The stacked night sky, auto-stretched: ${job.result.preview}`;
-      document.querySelector('#astro-stack-link').href = url;
+      frame.href = url;
       document.querySelector('#astro-stack-name').textContent = job.result.preview;
     }
   }

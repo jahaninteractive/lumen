@@ -7385,6 +7385,22 @@ vm.runInNewContext(harness + fs.readFileSync(process.argv[1], 'utf8') + regressi
             self.assertIn(by_id["astro-files"], by_id[name]["parents"], name)
         self.assertIn(by_id["astro-calibration-summary"], [node for node in parser.nodes if node["tag"] == "span"])
 
+    def test_astro_result_is_one_scrolling_box_with_a_fixed_image_frame(self):
+        html, parser, by_id = self.astro_page()
+        static = Path(__file__).resolve().parents[1] / "src" / "lumen" / "static"
+        styles, javascript = (static / "styles.css").read_text(), (static / "app.js").read_text()
+        box = next(node for node in parser.nodes if "astro-result-scroll" in node["attrs"].get("class", ""))
+        self.assertIn("astro-box", box["attrs"]["class"])
+        self.assertEqual("0", box["attrs"]["tabindex"], "a scrolling region is reachable by keyboard")
+        for name in ("astro-stack", "astro-result-empty", "astro-debrief", "astro-files", "astro-result-actions"):
+            self.assertIn(box, by_id[name]["parents"], name)
+        self.assertIn("astro-frame", by_id["astro-result-empty"]["attrs"]["class"])
+        self.assertIn("astro-frame", by_id["astro-stack-link"]["attrs"]["class"])
+        self.assertRegex(styles, r"\.astro-frame \{[^}]*aspect-ratio: 3 / 2")
+        self.assertRegex(styles, r"\.astro-result-scroll \{[^}]*position: absolute[^}]*overflow-y: auto")
+        self.assertRegex(styles, r'#astro-stack-link\[aria-busy="true"\] img \{ display: none')
+        self.assertIn("frame.setAttribute('aria-busy', 'true')", javascript, "the previous stack's picture is hidden while the new one loads")
+
     def test_javascript_stack_button_prepares_then_runs_with_confirmed_true(self):
         javascript = (Path(__file__).resolve().parents[1] / "src" / "lumen" / "static" / "app.js").read_text()
         block = javascript[javascript.index("document.querySelector('#stack-astro').addEventListener"):]

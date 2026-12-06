@@ -431,7 +431,7 @@ kbd { display: inline-block; min-width: 1.6rem; padding: 0 .35rem; border: 1px s
 /* Layout A: choosing and stacking in a narrow column on the left, the stack as large as the rest allows. */
 #astro-panel > h2, #astro-availability { display: inline; margin: 0 1rem 0 0; }  /* Siril's one line beside the heading */
 #astro-panel > .how { margin-bottom: .25rem; }
-.astro-layout { display: grid; grid-template-columns: 25rem minmax(0, 1fr); gap: 1.5rem; align-items: start; }
+.astro-layout { display: grid; grid-template-columns: 25rem minmax(0, 1fr); gap: 1.5rem; align-items: stretch; }
 .astro-setup { display: grid; gap: 1rem; min-width: 0; }
 .astro-box { min-width: 0; padding: .75rem 1rem; border: 1px solid var(--line); border-radius: 8px; background: var(--charcoal); }
 .astro-box h3 { margin: 0 0 .5rem; font-size: 1.05rem; }
@@ -466,11 +466,18 @@ kbd { display: inline-block; min-width: 1.6rem; padding: 0 .35rem; border: 1px s
 #stack-astro { flex: 1 1 auto; }
 #astro-summary { margin: .25rem 0 0; font-size: .85rem; }
 #astro-summary:empty, #astro-status:empty { display: none; }
-.astro-result { min-width: 0; }
-#astro-result-empty { display: grid; place-items: center; aspect-ratio: 3 / 2; max-width: none; margin: 0; padding: 2rem; border: 1px dashed var(--line); border-radius: 8px; color: var(--muted); text-align: center; }
+/* The result box is as tall as the two setup boxes beside it and scrolls inside, so the tab keeps one height. */
+.astro-result { position: relative; min-width: 0; min-height: 24rem; }
+.astro-result-scroll { position: absolute; inset: 0; overflow-y: auto; }
+/* One frame of one size whether it holds a stack, a stack still loading, or none: the column never jumps. */
+.astro-frame { display: grid; place-items: center; width: 100%; aspect-ratio: 3 / 2; max-height: 60vh; max-width: none; margin: 0; border: 1px dashed var(--line); border-radius: 8px; background: var(--black); color: var(--muted); text-align: center; overflow: hidden; }
+#astro-result-empty { max-width: none; padding: 2rem; }
 #astro-result-empty[hidden] { display: none; }
 #astro-stack { margin: 0; }
-#astro-stack img { display: block; width: 100%; height: auto; max-height: 60vh; object-fit: contain; object-position: left top; border-radius: 8px; }  /* a short window letterboxes to the right, not with a frame */
+#astro-stack-link { border-style: solid; }
+#astro-stack img { display: block; width: 100%; height: 100%; object-fit: contain; }
+#astro-stack-link[aria-busy="true"] img { display: none; }  /* never the previous stack's picture under a new stack's name */
+#astro-stack-link[aria-busy="true"]::after { content: "Loading the stack…"; }
 #astro-stack figcaption { margin-top: .5rem; font-size: .9rem; overflow-wrap: anywhere; }
 .astro-actions { align-items: center; }
 .astro-actions[hidden], #astro-files[hidden] { display: none; }
@@ -512,7 +519,7 @@ kbd { display: inline-block; min-width: 1.6rem; padding: 0 .35rem; border: 1px s
 #map-card p { margin: .35rem 0; overflow-wrap: anywhere; }
 #show-on-map { margin-left: 1rem; }
 @media (max-width: 980px) { .map-layout { grid-template-columns: 1fr; } .map-side { max-height: none; overflow: visible; } }
-@media (max-width: 900px) { .astro-layout { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 900px) { .astro-layout { grid-template-columns: minmax(0, 1fr); } .astro-result { min-height: 0; } .astro-result-scroll { position: static; } }
 
 @media (max-width: 980px) {
   .workspace { grid-template-columns: 180px minmax(0, 1fr); }

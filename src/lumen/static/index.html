@@ -233,9 +233,11 @@
           </section>
           </div>
           <div id="astro-result" class="astro-result">
-          <p id="astro-result-empty" class="astro-empty">No stack for this sequence yet. Tick its lights on the left and press Stack; the result shows here.</p>
+          <div class="astro-box astro-result-scroll" role="region" aria-labelledby="astro-result-heading" tabindex="0">
+          <h3 id="astro-result-heading">Result</h3>
+          <p id="astro-result-empty" class="astro-empty astro-frame">No stack for this sequence yet. Tick its lights on the left and press Stack; the result shows here.</p>
           <figure id="astro-stack" hidden>
-            <a id="astro-stack-link" target="_blank" rel="noopener"><img id="astro-stack-image" alt=""></a>
+            <a id="astro-stack-link" class="astro-frame" target="_blank" rel="noopener"><img id="astro-stack-image" alt=""></a>
             <figcaption><span id="astro-stack-name" class="path"></span> <span class="quiet">Siril's auto-stretch of the stack. Opens full size in a new tab.</span></figcaption>
           </figure>
           <div id="astro-result-actions" class="button-row astro-actions" hidden>
@@ -263,6 +265,7 @@
             <pre id="astro-log" class="log" aria-label="Siril log tail"></pre>
             <button type="button" id="reveal-astro" class="secondary" disabled>Show job folder in Finder</button>
           </details>
+          </div>
           </div>
           </div>
         </section>
