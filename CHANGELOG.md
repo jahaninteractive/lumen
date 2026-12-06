@@ -8,6 +8,7 @@ UI, in `lumen --version`, and as `version` in `lumen doctor --json` and
 ## 0.14.0 (2026-12-06)
 
 - Astro workflow. A burst of two or more exposures of a second or longer is marked astro as soon as it is imported, with no model. The Astro tab is two columns: on the left a list of the sequences (whatever Review's filters say), each light as a thumbnail with its time to the second, **Add the previous/next burst** when the burst beside it is the same camera within ten minutes, and one **Stack n lights** button that prepares and runs at once (the confirm tick and the separate Prepare and Run buttons are gone); on the right the sequence's newest stack, with Stack brightness, Look at the stack, Open in Review and **Remove TIFF**. A finished stack joins its lights' burst as the pick, so All keepers tags and exports it in place of a light, and a stack is never listed or stacked as a light. Remove TIFF deletes only the stack's 16-bit TIFF (`POST /api/astro/jobs/<id>/remove-tiff`); after that a new brightness needs a new stack. The batch rail folds away while Astro is open and comes back as it was. Burst headers show seconds and the last frame's time. Choosing a sequence moves Review's keyboard focus to it.
+- The Astro result sits in a box beside the setup with its own scroll bar and a fixed frame that shows the stack or says why there is none. It always shows the selected burst's own stack: a stack is matched to its lights by content, so one from frames since cleared no longer appears on another burst.
 
 ## 0.13.0 (2026-12-06)
 
