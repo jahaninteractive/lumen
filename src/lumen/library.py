@@ -34,7 +34,7 @@ from .domain import (MANUAL_ASPECTS, MANUAL_CROP_ID, SUPPORTED_EXTENSIONS, Artif
 from .geonames import Place, PlaceIndex, distance_km, online_lookup, parse_position
 from . import ingest, keychain, omlx
 from .mapdata import MapIndex, parse_geojson, parse_gpx, position_at
-from .astro import execute_job, load_manifest, prepare_siril_job, probe_siril
+from .astro import BRIGHTNESS, execute_job, load_manifest, prepare_siril_job, probe_siril, restretch_preview
 from .astrodebrief import debrief, output_stem, parse_siril_log, rename_outputs
 from .jobs import LocalJobRunner
 from .omlx import (ALT_TEXT_MAX, CAPTION_MAX, ROLES, BurstResponseError, DevelopAdvice, OmlxError, StackReview,
@@ -2473,7 +2473,8 @@ class Library:
     @_coordinated
     def prepare_astro_job(self, group_id: int, *, confirmed: bool, excluded_photo_ids: Sequence[int] = (),
                           darks: Path | None = None, flats: Path | None = None, biases: Path | None = None,
-                          recipe: str = "tracked", white_balance: bool = False, foreground: bool = False) -> Job:
+                          recipe: str = "tracked", white_balance: bool = False, foreground: bool = False,
+                          brightness: str = "normal") -> Job:
         if confirmed is not True:
             raise ValueError("astro stacking requires explicit photographer confirmation")
         if type(group_id) is not int or not (photo_ids := self.catalog.group_photo_ids(group_id)):
@@ -2499,7 +2500,7 @@ class Library:
                 lights=[Path(photo.path) for photo in photos],
                 excluded=[Path(photo.path) for photo in photos if photo.id in excluded],
                 darks=darks, flats=flats, biases=biases, astro_metrics=metrics, recipe=recipe,
-                white_balance=white_balance, foreground=foreground,
+                white_balance=white_balance, foreground=foreground, brightness=brightness,
             )
             job_dir = Path(manifest.job_dir)
             return str(job_dir / "manifest.json"), str(job_dir / manifest.log)
@@ -2601,15 +2602,62 @@ class Library:
         if not earlier:
             self.catalog.set_merged_into([(photo_id, Catalog.SPLIT_KEY)])
         # Also on a restack: the re-import read the new file, which drops a typed fix the file never carried.
+        self._stack_place_from_light(photo_id, artifact)
+        self._regroup_and_write_sidecars()
+        self.catalog.append_event(photo_id, "stack_catalogued", {"job_id": job_id})
+        return photo_id
+
+    def _stack_place_from_light(self, photo_id: int, artifact) -> None:
         light = next((photo for light_id in artifact.settings.get("light_photo_ids", [])
                       if (photo := self.catalog.get_photo(light_id))), None)
         if light and self.catalog.get_photo(photo_id).latitude is None and light.latitude is not None:
             self.set_location(photo_id, f"{light.latitude}, {light.longitude}", scope="frame")
         if light and not self.catalog.get_photo(photo_id).place and light.place:
             self.set_place(photo_id, light.place, light.place_country or "", scope="frame", remember=False)
-        self._regroup_and_write_sidecars()
-        self.catalog.append_event(photo_id, "stack_catalogued", {"job_id": job_id})
-        return photo_id
+
+    def restretch_stack(self, job_id: int, brightness: str) -> dict:
+        """Stretch a finished stack's JPEG again from its TIFF at another brightness; a catalogued frame follows the new
+        bytes, keeping its tags and caption. Siril runs with the mutation lock released."""
+        if brightness not in BRIGHTNESS:
+            raise ValueError("brightness must be darker, normal or brighter")
+        try:
+            job = self.catalog.get_job(job_id)
+        except ValueError:
+            raise LookupError("astro job is unavailable") from None
+        if job.kind != "astro":
+            raise LookupError("astro job is unavailable")
+        if job.status != "succeeded":
+            raise ValueError("only a finished stack can change brightness")
+        artifact = next((item for item in self.catalog.list_artifacts()
+                         if item.kind == "astro_tiff" and item.settings.get("job_id") == job_id), None)
+        tiff, name = (Path(artifact.path), _astro_preview_name(artifact)) if artifact else (None, None)
+        if not (tiff and name and tiff.is_file() and (tiff.parent / name).is_file()):
+            raise ValueError("this stack has no TIFF and JPEG to re-stretch")
+        executable = find_tool("siril-cli")
+        if not executable:
+            raise ValueError("siril-cli is not installed")
+        try:
+            restretch_preview(tiff.parent, tiff.name, name, brightness, executable=executable)
+        except RuntimeError as error:
+            raise ValueError(str(error)) from None
+        with self._mutation():
+            jpeg = tiff.parent / name
+            photo_id = None
+            if self.catalog.photo_by_path(str(jpeg)):
+                photo_id = self._import_one(jpeg, keep_tags=True)
+                self._stack_place_from_light(photo_id, artifact)
+                self._regroup_and_write_sidecars()
+            self.catalog.append_event(photo_id, "stack_restretched", {"job_id": job_id, "brightness": brightness})
+        return {"brightness": brightness, "photo_id": photo_id}
+
+    def stack_brightness(self, job_id: int, manifest) -> str | None:
+        """The brightness the stack's JPEG was last stretched at: a re-stretch, else the manifest's (None when older)."""
+        row = self.catalog.connection.execute("""
+            SELECT json_extract(details_json, '$.brightness') FROM provenance
+            WHERE kind = 'stack_restretched' AND json_extract(details_json, '$.job_id') = ?
+            ORDER BY id DESC LIMIT 1
+        """, (job_id,)).fetchone()
+        return row[0] if row else manifest.brightness
 
     def review_astro_stack(self, job_id: int, tagger, *, place: str) -> StackReview:
         """Advisory: the review model's notes on the stacked preview, with the rules' debrief as its context."""
@@ -2679,7 +2727,7 @@ class Library:
                               "excluded_lights": len(manifest.excluded_lights), "darks": len(manifest.darks.frames),
                               "flats": len(manifest.flats.frames), "biases": len(manifest.biases.frames),
                               "recipe": manifest.recipe, "white_balance": manifest.white_balance is not None,
-                              "foreground": manifest.foreground}
+                              "foreground": manifest.foreground, "brightness": self.stack_brightness(job_id, manifest)}
         elif job.manifest_path != "pending":
             try:  # Import, tag, and ingest jobs record their counts in the manifest.
                 manifest = json.loads(Path(job.manifest_path).read_text(encoding="utf-8"))

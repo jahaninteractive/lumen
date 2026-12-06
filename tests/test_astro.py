@@ -44,7 +44,7 @@ stack r_pp_light rej w 3 3 -norm=addscale -output_norm -rgb_equal -filter-wfwhm=
 load result
 mirrorx -bottomup
 savetif ../result
-autostretch -linked -1.5 0.08
+autostretch -linked -1.5 0.20
 satu 1 0
 savejpg ../preview 90
 cd ..
@@ -60,7 +60,7 @@ stack r_light rej w 3 3 -norm=addscale -output_norm -rgb_equal -filter-wfwhm=3k 
 load result
 mirrorx -bottomup
 savetif ../result
-autostretch -linked -1.5 0.08
+autostretch -linked -1.5 0.20
 satu 1 0
 savejpg ../preview 90
 cd ..
@@ -444,20 +444,46 @@ class AstroPreparationTests(unittest.TestCase):
         older = self.prepare(job_id=8)
         path = Path(older.job_dir) / "manifest.json"
         payload = json.loads(path.read_text(encoding="utf-8"))
-        for key in ("white_balance", "foreground", "blend_sha256"):
+        for key in ("white_balance", "foreground", "blend_sha256", "brightness"):
             del payload[key]
         path.chmod(0o644)
         path.write_text(json.dumps(payload), encoding="utf-8")
         loaded = load_manifest(path, self.outputs)
-        self.assertEqual((None, False, None), (loaded.white_balance, loaded.foreground, loaded.blend_sha256))
+        self.assertEqual((None, False, None, None), (loaded.white_balance, loaded.foreground, loaded.blend_sha256, loaded.brightness))
+        path.write_text(json.dumps(payload | {"brightness": "dazzling"}), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "unknown brightness"):
+            load_manifest(path, self.outputs)
+
+    def test_brightness_is_written_into_the_scripts_and_the_manifest(self):
+        manifest = self.prepare(foreground=True, brightness="darker")
+        job = Path(manifest.job_dir)
+        self.assertEqual("darker", manifest.brightness)
+        self.assertEqual(manifest, load_manifest(job / "manifest.json", self.outputs))
+        self.assertIn("autostretch -linked -1.5 0.14\n", (job / "blend.ssf").read_text())
+        self.assertEqual("normal", self.prepare(job_id=8).brightness)
+        with self.assertRaisesRegex(ValueError, "unknown brightness"):
+            self.prepare(job_id=9, brightness="dazzling")
 
 
-ENDING = "load sky\nmirrorx -bottomup\nsavetif ../result\nautostretch -linked -1.5 0.08\nsatu 1 0\nsavejpg ../preview 90\ncd ..\nclose\n"
+ENDING = "load sky\nmirrorx -bottomup\nsavetif ../result\nautostretch -linked -1.5 0.20\nsatu 1 0\nsavejpg ../preview 90\ncd ..\nclose\n"
 PREVIEWS = ("load sky\nautostretch -linked\nsavejpg sky_preview 90\n"
             "load ground\nautostretch -linked\nsavejpg ground_preview 90\ncd ..\nclose\n")
 
 
 class AstroColourForegroundScriptTests(unittest.TestCase):
+    def test_brightness_sets_the_jpegs_stretch_target_only(self):
+        for brightness, target in (("darker", "0.14"), ("normal", "0.20"), ("brighter", "0.25")):
+            with self.subTest(brightness=brightness):
+                stretch = f"savetif ../result\nautostretch -linked -1.5 {target}\nsatu 1 0\nsavejpg ../preview 90\n"
+                self.assertIn(stretch, siril_script(SIRIL, darks=False, flats=False, biases=False, brightness=brightness))
+                self.assertIn(stretch, siril_script(SIRIL, darks=False, flats=False, biases=False,
+                                                    white_balance=(2, 2, 512), brightness=brightness))
+                self.assertIn(stretch, blend_script(SIRIL, brightness=brightness))
+                self.assertTrue(siril_script(SIRIL, darks=False, flats=False, biases=False, foreground=True,
+                                             brightness=brightness).endswith(PREVIEWS))
+        with self.assertRaisesRegex(ValueError, "unknown brightness"):
+            siril_script(SIRIL, darks=False, flats=False, biases=False, brightness="dazzling")
+
     def test_white_balance_drops_equalising_and_balances_red_and_blue_above_black(self):
         script = siril_script(SIRIL, darks=False, flats=False, biases=False, white_balance=(2.0518, 2.0029, 512))
         self.assertNotIn("-rgb_equal", script)
@@ -524,7 +550,7 @@ rgbcomp blend_r blend_g blend_b -out=result
 load result
 mirrorx -bottomup
 savetif ../result
-autostretch -linked -1.5 0.08
+autostretch -linked -1.5 0.20
 satu 1 0
 savejpg ../preview 90
 cd ..
@@ -668,6 +694,68 @@ class AstroMetadataTests(unittest.TestCase):
                 outcome = copy_metadata(self.manifest(job), [job / "result.tif"],
                                         runner=lambda command, **kwargs: SimpleNamespace(returncode=1, stderr="bad"))
             self.assertIn("could not copy camera metadata: bad", outcome)
+
+
+class RestretchPreviewTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.job = Path(directory.name)
+        (self.job / "siril.config").touch()
+        (self.job / "stack_9x20s.tif").write_bytes(b"linear")
+        Image.new("RGB", (8, 6), 20).save(self.job / "stack_9x20s.jpg")
+        self.calls = []
+
+    def siril(self, write=True, returncode=0):
+        def run(command, **kwargs):
+            self.calls.append((command, kwargs))
+            if command[0] == SIRIL.executable:
+                script = Path(command[command.index("-s") + 1]).read_text()
+                self.scripts.append(script)
+                if write:
+                    stem = script.split("savejpg ")[1].split()[0]
+                    Image.new("RGB", (8, 6), (90, 90, 90)).save(self.job / f"{stem}.jpg")
+            return SimpleNamespace(returncode=returncode, stdout="", stderr="log: oops")
+        self.scripts = []
+        return run
+
+    def restretch(self, runner, brightness="brighter"):
+        from lumen.astro import restretch_preview
+        restretch_preview(self.job, "stack_9x20s.tif", "stack_9x20s.jpg", brightness,
+                          executable=SIRIL.executable, runner=runner)
+
+    def test_stretches_the_tiff_into_the_jpeg_and_leaves_the_tiff(self):
+        with patch("lumen.astro.find_tool", return_value=None):
+            self.restretch(self.siril())
+        [script] = self.scripts
+        stem = script.split("savejpg ")[1].split()[0]
+        self.assertEqual(f"requires 1.4.0 1.5.0\nload stack_9x20s.tif\nautostretch -linked -1.5 0.25\nsatu 1 0\n"
+                         f"savejpg {stem} 90\nclose\n", script)
+        command, kwargs = self.calls[0]
+        self.assertEqual([SIRIL.executable, "-d", str(self.job), "-i", str(self.job / "siril.config"), "-o", "-s"], command[:7])
+        self.assertEqual(120, kwargs["timeout"])
+        self.assertEqual(b"linear", (self.job / "stack_9x20s.tif").read_bytes())
+        with Image.open(self.job / "stack_9x20s.jpg") as image:
+            self.assertGreater(image.convert("L").getpixel((0, 0)), 60)
+        self.assertEqual({"siril.config", "stack_9x20s.tif", "stack_9x20s.jpg"}, {path.name for path in self.job.iterdir()})
+
+    def test_copies_the_old_jpegs_metadata_onto_the_new_one(self):
+        with patch("lumen.astro.find_tool", return_value="/bin/exiftool"):
+            self.restretch(self.siril())
+        command = next(command for command, _ in self.calls if command[0] == "/bin/exiftool")
+        self.assertEqual(str(self.job / "stack_9x20s.jpg"), command[command.index("-TagsFromFile") + 1])
+        self.assertTrue(command[-1].endswith(".jpg") and command[-1] != str(self.job / "stack_9x20s.jpg"))
+
+    def test_a_failed_run_keeps_the_old_jpeg(self):
+        before = (self.job / "stack_9x20s.jpg").read_bytes()
+        for runner in (self.siril(returncode=1), self.siril(write=False)):
+            with self.subTest(), patch("lumen.astro.find_tool", return_value=None):
+                with self.assertRaisesRegex(RuntimeError, "Siril could not re-stretch"):
+                    self.restretch(runner)
+                self.assertEqual(before, (self.job / "stack_9x20s.jpg").read_bytes())
+                self.assertEqual({"siril.config", "stack_9x20s.tif", "stack_9x20s.jpg"}, {path.name for path in self.job.iterdir()})
+        with self.assertRaisesRegex(ValueError, "unknown brightness"):
+            self.restretch(self.siril(), brightness="dazzling")
 
 
 if __name__ == "__main__":
@@ -1238,6 +1326,74 @@ class AstroJobTests(unittest.TestCase):
         self.library.remove_group(frame.group_id)
         self.assertIsNone(self.library.catalog.photo_by_path(str(jpeg)))
         self.assertTrue(jpeg.is_file() and jpeg.with_suffix(".tif").is_file())
+
+    def test_prepare_passes_the_brightness_through_and_reports_it(self):
+        self.assertEqual("normal", self.library.job_status(self.prepare().id)["brightness"])
+        job = self.prepare(brightness="brighter")
+        self.assertEqual("brighter", self.library.job_status(job.id)["brightness"])
+        self.assertIn("autostretch -linked -1.5 0.25\n", (Path(job.manifest_path).parent / "stack.ssf").read_text())
+
+    def fake_restretch(self, calls):
+        def run(job_dir, tiff, preview, brightness, *, executable, **kwargs):
+            calls.append((Path(job_dir), tiff, preview, brightness, executable))
+            Image.new("RGB", (8, 6), (90, 90, 90)).save(Path(job_dir) / preview)
+        return run
+
+    def test_restretch_replaces_the_jpeg_and_the_catalogued_frame_follows(self):
+        from datetime import datetime, timezone
+        from lumen.domain import CropRect, PhotoEdit
+        job, jpeg = self.stack()
+        tiff = jpeg.with_suffix(".tif")
+        tiff_bytes = tiff.read_bytes()
+        frame = self.library.catalog.photo_by_path(str(jpeg))
+        self.library.catalog.save_tags(frame.id, {"subjects": ["milky way"]}, "fast-model")
+        self.library.set_caption(frame.id, caption="The core over the lighthouse", alt_text=None)
+        self.library.catalog.save_crop(PhotoEdit(
+            photo_id=frame.id, candidate_id="crop-manual", rect=CropRect(0.1, 0.1, 0.5, 0.5), aspect="1:1",
+            source_width=8, source_height=6, author="manual", rationale="tight", selected_at=datetime.now(timezone.utc)))
+        tags = self.library.catalog.get_tags(frame.id)["data"]
+        count = len(self.library.catalog.list_photos())
+        calls = []
+        with patch("lumen.library.restretch_preview", side_effect=self.fake_restretch(calls)):
+            self.assertEqual({"brightness": "brighter", "photo_id": frame.id}, self.library.restretch_stack(job.id, "brighter"))
+        self.assertEqual([(tiff.parent, tiff.name, jpeg.name, "brighter", SIRIL.executable)], calls)
+        self.assertEqual(tiff_bytes, tiff.read_bytes())
+        after = self.library.catalog.get_photo(frame.id)
+        self.assertNotEqual(frame.fingerprint, after.fingerprint)
+        self.assertEqual(tags, self.library.catalog.get_tags(frame.id)["data"])
+        self.assertIsNone(self.library.catalog.get_crop(frame.id))
+        self.assertEqual(count, len(self.library.catalog.list_photos()))
+        self.assertEqual("brighter", self.library.job_status(job.id)["brightness"])
+        self.assertEqual([{"job_id": job.id, "brightness": "brighter"}], [
+            event.details for event in self.library.catalog.events_for(frame.id) if event.kind == "stack_restretched"])
+
+    def test_restretch_of_an_uncatalogued_stack_changes_only_the_jpeg(self):
+        with patch("lumen.library.Library.catalogue_stack"):
+            job, jpeg = self.stack()
+        with patch("lumen.library.restretch_preview", side_effect=self.fake_restretch([])):
+            self.assertEqual({"brightness": "darker", "photo_id": None}, self.library.restretch_stack(job.id, "darker"))
+        self.assertIsNone(self.library.catalog.photo_by_path(str(jpeg)))
+        self.assertEqual("darker", self.library.job_status(job.id)["brightness"])
+
+    def test_restretch_refusals(self):
+        job, jpeg = self.stack()
+        other = self.library.catalog.create_job(kind="export", manifest_path="/x/m.json", log_path="/x/l.log")
+        for unknown in (job.id + 100, other.id):
+            with self.assertRaisesRegex(LookupError, "astro job is unavailable"):
+                self.library.restretch_stack(unknown, "normal")
+        with self.assertRaisesRegex(ValueError, "brightness must be darker, normal or brighter"):
+            self.library.restretch_stack(job.id, "dazzling")
+        with self.assertRaisesRegex(ValueError, "only a finished stack"):
+            self.library.restretch_stack(self.prepare().id, "normal")
+        with patch("lumen.library.find_tool", return_value=None), self.assertRaisesRegex(ValueError, "siril-cli is not installed"):
+            self.library.restretch_stack(job.id, "normal")
+        with patch("lumen.library.restretch_preview", side_effect=RuntimeError("Siril could not re-stretch the stack: boom")):
+            with self.assertRaisesRegex(ValueError, "Siril could not re-stretch the stack: boom"):
+                self.library.restretch_stack(job.id, "normal")
+        self.assertEqual("normal", self.library.job_status(job.id)["brightness"])
+        jpeg.unlink()
+        with self.assertRaisesRegex(ValueError, "this stack has no TIFF and JPEG to re-stretch"):
+            self.library.restretch_stack(job.id, "normal")
 
     def test_run_rejects_non_astro_or_tampered_jobs(self):
         job = self.prepare()

@@ -1074,6 +1074,14 @@ class AstroCliTests(unittest.TestCase):
         job_dir = Settings(library_dir=self.library_dir).output_dir / "astro" / str(payload["job_id"])
         self.assertTrue((job_dir / "blend.ssf").exists())
 
+    def test_prepare_takes_the_brightness(self):
+        code, payload = self.run_cli("prepare", str(self.group["id"]), "--confirm")
+        self.assertEqual((0, "normal"), (code, payload["brightness"]))
+        code, payload = self.run_cli("prepare", str(self.group["id"]), "--confirm", "--brightness", "darker")
+        self.assertEqual((0, "darker"), (code, payload["brightness"]))
+        script = Settings(library_dir=self.library_dir).output_dir / "astro" / str(payload["job_id"]) / "stack.ssf"
+        self.assertIn("autostretch -linked -1.5 0.14\n", script.read_text())
+
     def test_run_waits_for_completion_and_status_reports_result(self):
         _, prepared = self.run_cli("prepare", str(self.group["id"]), "--confirm")
         code, finished = self.run_cli("run", str(prepared["job_id"]))

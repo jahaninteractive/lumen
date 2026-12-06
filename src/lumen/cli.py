@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import __version__
-from .astro import RECIPES
+from .astro import BRIGHTNESS, RECIPES
 from .catalog import GroupFilters
 from .config import Settings
 from . import preferences
@@ -179,6 +179,8 @@ def build_parser() -> argparse.ArgumentParser:
                          help="leave the colour unbalanced instead of applying the camera's as-shot white balance")
     prepare.add_argument("--foreground", action="store_true",
                          help="stack the ground separately so it stays sharp (for tripod shots)")
+    prepare.add_argument("--brightness", choices=tuple(BRIGHTNESS), default="normal",
+                         help="how bright the stack's JPEG is stretched; the TIFF stays linear")
     prepare.add_argument("--json", action="store_true")
     for action, help_text in (("run", "run a queued job and wait for it"), ("status", "show a job's progress"),
                               ("cancel", "cancel a queued or running job owned by this process")):
@@ -485,7 +487,7 @@ def main(argv: list[str] | None = None) -> int:
                     job_id = library.prepare_astro_job(
                         args.group_id, confirmed=True, excluded_photo_ids=args.exclude,
                         darks=args.darks, flats=args.flats, biases=args.biases, recipe=args.recipe,
-                        white_balance=args.white_balance, foreground=args.foreground,
+                        white_balance=args.white_balance, foreground=args.foreground, brightness=args.brightness,
                     ).id
                 elif args.action == "run":
                     job_id = library.run_astro_job(args.job_id).id

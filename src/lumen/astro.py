@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import threading
@@ -38,9 +39,21 @@ _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 RECIPES = ("tracked", "untracked")
 STACK_OPTIONS = "rej w 3 3 -norm=addscale -output_norm -rgb_equal -filter-wfwhm=3k -filter-round=3k -out=result"
 # The TIFF stays linear for developing; the preview is Siril's auto-stretch so the stack is judgeable at a glance.
-# The JPEG's stretch: Siril's default lifts the median to 0.25, which greys a frame that is mostly dark ground.
-FINISH = ("mirrorx -bottomup", "savetif ../result", "autostretch -linked -1.5 0.08", "satu 1 0", "savejpg ../preview 90",
-          "cd ..", "close")
+# The JPEG's stretch target for the whole frame's median, chosen per stack: no one value suits a frame that is
+# mostly sky and one that is mostly dark ground (Siril's default 0.25 greys the latter).
+BRIGHTNESS = {"darker": 0.14, "normal": 0.20, "brighter": 0.25}
+
+
+def _stretch(brightness: str) -> tuple[str, str]:
+    if brightness not in BRIGHTNESS:
+        raise ValueError("unknown brightness")
+    return f"autostretch -linked -1.5 {BRIGHTNESS[brightness]:.2f}", "satu 1 0"
+
+
+def _finish(brightness: str) -> tuple[str, ...]:
+    return ("mirrorx -bottomup", "savetif ../result", *_stretch(brightness), "savejpg ../preview 90", "cd ..", "close")
+
+
 WB_TAGS = ("WB_RGGBLevels", "WB_RBLevels", "AsShotNeutral", "BlackLevel", "PerChannelBlackLevel")
 # Foreground mask, measured on the lighthouse set: lifts are 8-bit levels; sizes are fractions of the
 # mask grid's width (one cell per 8 preview pixels).
@@ -107,6 +120,7 @@ class AstroManifest:
     white_balance: tuple[float, float, float] | None = None  # (red, blue, black); older manifests had none.
     foreground: bool = False
     blend_sha256: str | None = None
+    brightness: str | None = None  # Older manifests had none; their JPEG was stretched to 0.08 or 0.25.
 
 
 def probe_siril(executable: str, *, runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run) -> SirilCapabilities:
@@ -157,10 +171,12 @@ def _requires() -> str:
 
 
 def siril_script(siril: SirilCapabilities, *, darks: bool, flats: bool, biases: bool, recipe: str = "tracked",
-                 white_balance: tuple[float, float, float] | None = None, foreground: bool = False) -> str:
+                 white_balance: tuple[float, float, float] | None = None, foreground: bool = False,
+                 brightness: str = "normal") -> str:
     _require_supported(siril)
     if recipe not in RECIPES:
         raise ValueError("unknown recipe")
+    finish = _finish(brightness)
     lines = [_requires()]
     if biases:
         lines += ["cd biases", "convert bias -out=../process", "cd ../process",
@@ -204,7 +220,7 @@ def siril_script(siril: SirilCapabilities, *, darks: bool, flats: bool, biases: 
     else:
         lines.append(f"register {sequence}")
     if white_balance is None and not foreground:
-        lines += [f"stack r_{sequence} {STACK_OPTIONS}", "load result", *FINISH]
+        lines += [f"stack r_{sequence} {STACK_OPTIONS}", "load result", *finish]
         return "\n".join(lines) + "\n"
     lines.append(f"stack r_{sequence} rej w 3 3 -norm=addscale{equal} -filter-wfwhm=3k -filter-round=3k -out=sky{raw}")
     if white_balance is not None:
@@ -219,11 +235,11 @@ def siril_script(siril: SirilCapabilities, *, darks: bool, flats: bool, biases: 
         lines += ["load sky", "autostretch -linked", "savejpg sky_preview 90",
                   "load ground", "autostretch -linked", "savejpg ground_preview 90", "cd ..", "close"]
     else:
-        lines += ["load sky", *FINISH]
+        lines += ["load sky", *finish]
     return "\n".join(lines) + "\n"
 
 
-def blend_script(siril: SirilCapabilities) -> str:
+def blend_script(siril: SirilCapabilities, *, brightness: str = "normal") -> str:
     """The second pass of a foreground job: sky where the mask is 1, ground where it is 0."""
     _require_supported(siril)
     lines = [_requires(), "cd process", "load mask", "save maskf", "load sky", "split sky_r sky_g sky_b",
@@ -233,7 +249,7 @@ def blend_script(siril: SirilCapabilities) -> str:
         # unmatched, the sky that comes from the ground stack beside a building shows as a tinted band.
         ground = f"(${'ground_' + channel}$ + med(${'sky_' + channel}$) - med(${'ground_' + channel}$))"
         lines += [f'pm "$sky_{channel}$ * $maskf$ + {ground} * (1 - $maskf$)"', f"save blend_{channel}"]
-    lines += ["rgbcomp blend_r blend_g blend_b -out=result", "load result", *FINISH]
+    lines += ["rgbcomp blend_r blend_g blend_b -out=result", "load result", *_finish(brightness)]
     return "\n".join(lines) + "\n"
 
 
@@ -241,7 +257,7 @@ def prepare_siril_job(
     *, output_root: Path, job_id: int, lights: Sequence[Path], siril: SirilCapabilities,
     excluded: Collection[Path] = (), darks: Path | None = None, flats: Path | None = None,
     biases: Path | None = None, astro_metrics: Mapping[Path, Mapping] | None = None, recipe: str = "tracked",
-    white_balance: bool = False, foreground: bool = False,
+    white_balance: bool = False, foreground: bool = False, brightness: str = "normal",
     wb_reader: Callable[[Path], tuple[float, float, float] | None] = read_white_balance,
 ) -> AstroManifest:
     if type(job_id) is not int or job_id <= 0:
@@ -283,8 +299,8 @@ def prepare_siril_job(
     if white_balance and balance is None:
         warnings.append(f"No white balance could be read from {selected[0].name}; colour was left unbalanced.")
     script = siril_script(siril, darks=bool(sources["dark"]), flats=bool(sources["flat"]), biases=bool(sources["bias"]),
-                          recipe=recipe, white_balance=balance, foreground=foreground)
-    blend = blend_script(siril) if foreground else None
+                          recipe=recipe, white_balance=balance, foreground=foreground, brightness=brightness)
+    blend = blend_script(siril, brightness=brightness) if foreground else None
     frame_sets = {kind: AstroFrameSet(kind, str(folders[kind]) if folders.get(kind) else None,
                                       tuple(_fingerprinted(kind, index, path) for index, path in enumerate(paths, 1)))
                   for kind, paths in sources.items()}
@@ -315,6 +331,7 @@ def prepare_siril_job(
             script="stack.ssf", script_sha256=hashlib.sha256(script.encode("ascii")).hexdigest(),
             log="siril.log", result="result.tif", recipe=recipe, white_balance=balance, foreground=foreground,
             blend_sha256=hashlib.sha256(blend.encode("ascii")).hexdigest() if blend is not None else None,
+            brightness=brightness,
         )
         _write_once(job / "manifest.json", json.dumps(_manifest_payload(manifest), ensure_ascii=False, indent=2) + "\n")
     except BaseException:
@@ -355,6 +372,8 @@ def load_manifest(path: Path, output_root: Path) -> AstroManifest:
         raise ValueError("astro manifest names unexpected job files")
     if manifest.recipe not in RECIPES:
         raise ValueError("astro manifest names an unknown recipe")
+    if manifest.brightness is not None and manifest.brightness not in BRIGHTNESS:
+        raise ValueError("astro manifest names an unknown brightness")
     for name, kind in (("lights", "light"), ("darks", "dark"), ("flats", "flat"), ("biases", "bias")):
         frame_set = getattr(manifest, name)
         if frame_set.kind != kind or any(frame.kind != kind or not isinstance(frame.link, str) or not re.fullmatch(rf"{name}/{kind}_\d{{5}}\.[a-z]+", frame.link)
@@ -492,6 +511,35 @@ def copy_metadata(manifest: Any, outputs: Sequence[Path], *,
     if completed.returncode:
         return f"could not copy camera metadata: {completed.stderr.strip() or 'exiftool failed'}"
     return f"copied camera metadata from {reference.name} to {', '.join(path.name for path in files)}"
+
+
+def restretch_preview(job: Path, tiff: str, preview: str, brightness: str, *, executable: str,
+                      runner: Callable[..., Any] = subprocess.run, timeout_seconds: float = 120.0) -> None:
+    """Re-stretch a finished stack's JPEG from its linear TIFF at another brightness; the TIFF is only read.
+
+    The new JPEG is written beside the old one and replaces it only when Siril made it, so a failure keeps the old.
+    """
+    stretch = _stretch(brightness)
+    job = Path(job)
+    stem = f"restretch-{secrets.token_hex(4)}"
+    script, made = job / f"{stem}.ssf", job / f"{stem}.jpg"
+    try:
+        script.write_text("\n".join([_requires(), f"load {tiff}", *stretch, f"savejpg {stem} 90", "close"]) + "\n",
+                          encoding="utf-8")
+        completed = runner([executable, "-d", str(job), "-i", str(job / "siril.config"), "-o", "-s", str(script)],
+                           capture_output=True, text=True, timeout=timeout_seconds, check=False)
+        if completed.returncode or not made.is_file():
+            lines = [line for line in f"{completed.stdout}\n{completed.stderr}".splitlines() if line.strip()]
+            raise RuntimeError(f"Siril could not re-stretch the stack: {lines[-1] if lines else 'no JPEG was made'}")
+        if exiftool := find_tool("exiftool"):  # Siril's JPEG carries no camera metadata; the old one has the stack's.
+            runner([exiftool, "-q", "-overwrite_original", "-TagsFromFile", str(job / preview), "-all:all", str(made)],
+                   capture_output=True, text=True, timeout=60, check=False)
+        os.replace(made, job / preview)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RuntimeError(f"Siril could not re-stretch the stack: {error}") from error
+    finally:
+        script.unlink(missing_ok=True)
+        made.unlink(missing_ok=True)
 
 
 def foreground_mask(sky: Path, ground: Path) -> Image.Image | None:

@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlencode, urlparse, urlsplit
 
 from . import keychain, omlx, preferences
-from .astro import RECIPES
+from .astro import BRIGHTNESS, RECIPES
 from .catalog import GroupFilters
 from .cli import _cleanup_error_payload, _json_default, _serializable_groups, preview_version
 from .config import Settings
@@ -1305,6 +1305,16 @@ def make_server(settings: Settings, host: str = "127.0.0.1", port: int = 8765) -
                             return
                     self._send_json({"photo_id": photo_id})
                     return
+                match = re.fullmatch(r"/api/astro/jobs/(\d+)/brightness", path)
+                if match:  # Siril runs with the mutation lock released; the lock is taken only to record the change.
+                    if payload.keys() != {"brightness"} or type(payload["brightness"]) is not str or payload["brightness"] not in BRIGHTNESS:
+                        raise ValueError("brightness must be darker, normal or brighter")
+                    with Library(settings) as library:
+                        try:
+                            self._send_json(library.restretch_stack(int(match.group(1)), payload["brightness"]))
+                        except LookupError:
+                            self._send_json({"error": "astro job is unavailable"}, status=HTTPStatus.NOT_FOUND)
+                    return
                 match = re.fullmatch(r"/api/astro/jobs/(\d+)/(run|cancel|reveal)", path)
                 if match:
                     if payload:
@@ -1336,7 +1346,7 @@ def make_server(settings: Settings, host: str = "127.0.0.1", port: int = 8765) -
 
         def _prepare_astro(self, payload: dict) -> dict:
             allowed = {"group_id", "confirmed", "excluded_photo_ids", "darks", "flats", "biases", "recipe",
-                       "white_balance", "foreground"}
+                       "white_balance", "foreground", "brightness"}
             if payload.keys() - allowed:
                 raise ValueError("unexpected astro fields")
             if payload.get("confirmed") is not True:
@@ -1359,9 +1369,12 @@ def make_server(settings: Settings, host: str = "127.0.0.1", port: int = 8765) -
             for key, value in options.items():
                 if type(value) is not bool:
                     raise ValueError(f"{key} must be true or false")
+            brightness = payload.get("brightness", "normal")
+            if type(brightness) is not str or brightness not in BRIGHTNESS:
+                raise ValueError("brightness must be darker, normal or brighter")
             with Library(settings) as library:
                 job = library.prepare_astro_job(payload["group_id"], confirmed=True, excluded_photo_ids=excluded,
-                                                recipe=recipe, **options, **folders)
+                                                recipe=recipe, brightness=brightness, **options, **folders)
                 return library.job_status(job.id)
 
         def _trusted_mutation(self) -> bool:

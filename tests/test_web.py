@@ -2696,6 +2696,7 @@ const astroPosts = [];
 const debriefGets = [];
 const reviewPosts = [];
 const cataloguePosts = [];
+const brightnessPosts = [];
 let polls = 0;
 let cancels = 0;
 let runs = 0;
@@ -3036,7 +3037,8 @@ async function fetch(url, options = {}) {
       : exportJob('succeeded', 1, { label: 'photo-2.jpg', processed: 2, total: 2, result: { exported: 1, failed: 1, skipped: 0 }, log_tail: ['photo-2.jpg: bad render'] });
   }
   else if (url === '/api/burst-gap') { assert.equal(options.method, 'POST'); gapPosts.push(JSON.parse(options.body)); payload = { burst_gap_seconds: gapPosts.at(-1).seconds, groups: 1 }; }
-  else if (url === '/api/astro/jobs') { assert.equal(options.method, 'POST'); astroPosts.push(JSON.parse(options.body)); payload = jobPayload('queued', 0, { recipe: astroPosts.at(-1).recipe, white_balance: astroPosts.at(-1).white_balance, foreground: astroPosts.at(-1).foreground }); }
+  else if (url === '/api/astro/jobs') { assert.equal(options.method, 'POST'); astroPosts.push(JSON.parse(options.body)); payload = jobPayload('queued', 0, { recipe: astroPosts.at(-1).recipe, white_balance: astroPosts.at(-1).white_balance, foreground: astroPosts.at(-1).foreground, brightness: astroPosts.at(-1).brightness }); }
+  else if (url === '/api/astro/jobs/7/brightness') { assert.equal(options.method, 'POST'); brightnessPosts.push(JSON.parse(options.body)); payload = { brightness: brightnessPosts.at(-1).brightness, photo_id: 2 }; }
   else if (url === '/api/astro/jobs/7/run') { assert.deepEqual(JSON.parse(options.body), {}); runs += 1; payload = jobPayload('queued', 0); }
   else if (url === '/api/astro/jobs/7/cancel') { assert.deepEqual(JSON.parse(options.body), {}); cancels += 1; payload = jobPayload('cancelled', 0.5); }
   else if (url.startsWith('/api/astro/jobs/7/debrief?place=')) { const place = url.split('=')[1]; debriefGets.push(place); payload = { place, happened: ['Frame 1 (a.ARW) trailed: ' + place + '.'], try_now: ['Exclude frame 1 and prepare again.'], next_time: { settings: place === 'ship' ? '1 s · f/2 · ISO 12800 · 40 lights' : '5 s · f/4 · ISO 6400 · 25 lights', reasons: ['Reason for ' + place + '.'] }, review: null }; }
@@ -3047,7 +3049,7 @@ async function fetch(url, options = {}) {
     polls += 1;
     if ((polls < 3 && scenario !== 'astro-resume-done') || scenario === 'astro-cancel') payload = jobPayload('running', polls === 1 ? 0.1 : 0.12);
     else if (scenario === 'astro-fail') payload = jobPayload('failed', 0.5, { error: 'Siril exited with exit code 3' });
-    else payload = jobPayload('succeeded', 1, { result: { artifact_id: 1, name: 'result.tif', preview: 'preview.jpg' } });
+    else payload = jobPayload('succeeded', 1, { result: { artifact_id: 1, name: 'result.tif', preview: 'preview.jpg' }, brightness: brightnessPosts.at(-1)?.brightness ?? null });
   } else throw new Error('Unexpected request: ' + url);
   if (deferGroups && url.startsWith('/api/groups')) { const reply = { ok, json: async () => payload }; return new Promise(resolve => pendingGroups.push(() => resolve(reply))); }
   return { ok, status, json: async () => payload };
@@ -5322,13 +5324,16 @@ const regression = `
       whiteBalance.checked = false; whiteBalance.listeners.change();
       foreground.checked = true; foreground.listeners.change();
       assert.deepEqual([stored['lumen-astro-white-balance'], stored['lumen-astro-foreground']], ['0', '1']);
+      element('#astro-brightness').value = 'brighter'; element('#astro-brightness').listeners.change();
+      assert.equal(stored['lumen-astro-brightness'], 'brighter');
     } else { whiteBalance.checked = true; foreground.checked = false; }  // the markup's defaults; this stub has no HTML
-    const options = scenario === 'astro-recipe' ? { white_balance: false, foreground: true } : { white_balance: true, foreground: false };
+    assert.equal(element('#astro-brightness').value, scenario === 'astro-recipe' ? 'brighter' : 'normal', 'a first visit stacks at normal');
+    const options = scenario === 'astro-recipe' ? { white_balance: false, foreground: true, brightness: 'brighter' } : { white_balance: true, foreground: false, brightness: 'normal' };
     await element('#prepare-astro').listeners.click();
     assert.deepEqual(astroPosts, [{ group_id: 1, confirmed: true, excluded_photo_ids: [3], recipe, ...options, darks: '/cal/darks', flats: null, biases: null }]);
-    assert.ok(element('#astro-summary').textContent.endsWith(scenario === 'astro-recipe' ? 'Recipe: untracked · Sharp foreground' : 'Recipe: tracked · Camera white balance'));
+    assert.ok(element('#astro-summary').textContent.endsWith(scenario === 'astro-recipe' ? 'Recipe: untracked · Sharp foreground · Brightness: brighter' : 'Recipe: tracked · Camera white balance · Brightness: normal'));
     assert.ok(recipes.every(input => input.disabled), 'a prepared job locks the recipe');
-    assert.ok(whiteBalance.disabled && foreground.disabled, 'a prepared job locks the options');
+    assert.ok(whiteBalance.disabled && foreground.disabled && element('#astro-brightness').disabled, 'a prepared job locks the options');
     assert.ok(element('#astro-warnings').children[0].textContent.startsWith('Warning: No flat frames'));
     assert.ok(element('#astro-summary').textContent.includes('2 lights'));
     assert.ok(pathsText().includes('/managed/outputs/astro/7/manifest.json'));
@@ -5390,6 +5395,16 @@ const regression = `
           assert.equal(state.focusedId, 2);
           assert.equal(Number(document.activeElement?.dataset?.id), 2, 'focus lands on the stack frame');
           assert.equal(element('#announcer').textContent, 'Stack opened in Review');
+          const brightness = element('#astro-job-brightness');
+          assert.equal(brightness.value, '', 'a job with no recorded brightness shows As stacked');
+          assert.equal(brightness.disabled, false, 'a finished stack can be stretched again');
+          brightness.value = 'darker';
+          await brightness.listeners.change();
+          assert.deepEqual(brightnessPosts, [{ brightness: 'darker' }]);
+          assert.equal(brightness.value, 'darker');
+          assert.ok(element('#astro-stack-image').src.startsWith('/astro/7/preview?v='), 'the new JPEG is fetched past the cache');
+          assert.ok(statusWrites.includes('Stretching the stack again…'));
+          assert.equal(element('#announcer').textContent, 'Stack brightness changed');
         }
         if (scenario === 'astro-debrief') {
           const texts = selector => element(selector).children.map(child => child.textContent);
@@ -7164,6 +7179,14 @@ vm.runInNewContext(harness + fs.readFileSync(process.argv[1], 'utf8') + regressi
         self.assertTrue(all(node["attrs"].get("type") == "checkbox" and by_id["astro-options"] in node["parents"]
                             and any(parent["tag"] == "label" for parent in node["parents"]) for node in options))
         self.assertEqual([True, False], ["checked" in node["attrs"] for node in options])
+        for select_id, label, values in (("astro-brightness", "brightness", ["darker", "normal", "brighter"]),
+                                         ("astro-job-brightness", "stack brightness", ["", "darker", "normal", "brighter"])):
+            select = by_id[select_id]
+            self.assertEqual("select", select["tag"])
+            self.assertEqual(values, [node["attrs"].get("value") for node in parser.nodes if select in node["parents"] and node["tag"] == "option"])
+            self.assertTrue(any(node["tag"] == "label" and node["attrs"].get("for") == select_id and node["text"].lower().startswith(label) for node in parser.nodes))
+        self.assertIn(by_id["astro-options"], by_id["astro-brightness"]["parents"])
+        self.assertIn(by_id["astro-debrief"], by_id["astro-job-brightness"]["parents"])
         place = by_id["astro-place"]
         self.assertEqual("select", place["tag"])
         self.assertEqual(["dark_site", "city", "ship", "handheld"], [node["attrs"].get("value") for node in parser.nodes if place in node["parents"] and node["tag"] == "option"])
@@ -7753,6 +7776,45 @@ class AstroWebTests(unittest.TestCase):
             library.astro_preview(job_id).unlink()
         code, body = self.post_json(f"/api/astro/jobs/{job_id}/catalogue", {})
         self.assertEqual((400, {"error": "this stack has no JPEG to open"}), (code, body))
+
+    def test_brightness_route_restretches_and_reports(self):
+        job_id = self.run_stack()
+        calls = []
+
+        def fake(job_dir, tiff, preview, brightness, **kwargs):
+            calls.append(brightness)
+            Image.new("RGB", (8, 6), (90, 90, 90)).save(Path(job_dir) / preview)
+        with patch("lumen.library.restretch_preview", side_effect=fake):
+            code, payload = self.post_json(f"/api/astro/jobs/{job_id}/brightness", {"brightness": "brighter"})
+        self.assertEqual(200, code, payload)
+        self.assertEqual({"brightness", "photo_id"}, set(payload))
+        self.assertEqual(("brighter", int), (payload["brightness"], type(payload["photo_id"])))
+        self.assertEqual(["brighter"], calls)
+        self.assert_safe(payload)
+        self.assertEqual("brighter", self.get_json(f"/api/astro/jobs/{job_id}")[1]["brightness"])
+
+    def test_brightness_route_is_strict(self):
+        job_id = self.run_stack()
+        message = {"error": "brightness must be darker, normal or brighter"}
+        for body in ({}, {"brightness": "dazzling"}, {"brightness": None}, {"brightness": "normal", "x": 1}):
+            with self.subTest(body=body):
+                self.assertEqual((400, message), self.post_json(f"/api/astro/jobs/{job_id}/brightness", body))
+        code, body = self.post_json("/api/astro/jobs/9999/brightness", {"brightness": "normal"})
+        self.assertEqual((404, {"error": "astro job is unavailable"}), (code, body))
+        with patch("lumen.library.restretch_preview", side_effect=RuntimeError(f"Siril could not re-stretch the stack: {self.root}/x")):
+            code, body = self.post_json(f"/api/astro/jobs/{job_id}/brightness", {"brightness": "normal"})
+        self.assertEqual(400, code)
+        self.assertNotIn(str(self.root), body["error"])
+
+    def test_prepare_takes_a_brightness(self):
+        code, payload = self.prepare()
+        self.assertEqual((201, "normal"), (code, payload["brightness"]))
+        code, payload = self.prepare(brightness="darker")
+        self.assertEqual((201, "darker"), (code, payload["brightness"]))
+        for value in ("dim", 1, None):
+            with self.subTest(value=value):
+                code, body = self.prepare(brightness=value)
+                self.assertEqual((400, {"error": "brightness must be darker, normal or brighter"}), (code, body))
 
     def test_debrief_refuses_unrun_and_unknown(self):
         _, prepared = self.prepare()

@@ -208,7 +208,7 @@
             </div>
           </fieldset>
           <fieldset id="astro-recipe"><legend>Recipe</legend><div class="scope-options"><label><input type="radio" name="astro-recipe" value="tracked" checked> Tracked (global star alignment)</label><label><input type="radio" name="astro-recipe" value="untracked"> Untracked wide-field (two-pass alignment, keeps the common area)</label></div></fieldset>
-          <fieldset id="astro-options"><legend>Options</legend><div class="scope-options"><label><input type="checkbox" id="astro-white-balance" checked> Camera white balance</label><label><input type="checkbox" id="astro-foreground"> Sharp foreground (stacks the ground separately; for tripod shots)</label></div></fieldset>
+          <fieldset id="astro-options"><legend>Options</legend><div class="scope-options"><label><input type="checkbox" id="astro-white-balance" checked> Camera white balance</label><label><input type="checkbox" id="astro-foreground"> Sharp foreground (stacks the ground separately; for tripod shots)</label><label for="astro-brightness">Brightness <select id="astro-brightness"><option value="darker">Darker</option><option value="normal" selected>Normal</option><option value="brighter">Brighter</option></select></label></div></fieldset>
           <p><label for="astro-place">Where you shot <select id="astro-place"><option value="dark_site">Dark site</option><option value="city">City or light pollution</option><option value="ship">Ship or boat</option><option value="handheld">Handheld</option></select></label></p>
           <div class="scope-options">
             <label for="astro-confirm"><input type="checkbox" id="astro-confirm"> I confirm these lights are one astro sequence and Lumen may prepare a managed Siril stack</label>
@@ -235,6 +235,7 @@
             <div class="button-row">
               <button type="button" id="open-astro" class="secondary" disabled>Open in Review</button>
               <button type="button" id="review-astro" class="secondary ai" aria-describedby="ai-availability" disabled>Look at the stack</button>
+              <label for="astro-job-brightness">Stack brightness <select id="astro-job-brightness" disabled><option value="" hidden>As stacked</option><option value="darker">Darker</option><option value="normal">Normal</option><option value="brighter">Brighter</option></select></label>
             </div>
             <p id="astro-review-task" class="ai-task" hidden></p>
             <ul id="astro-review-notes" aria-label="Notes on the stack"></ul>
