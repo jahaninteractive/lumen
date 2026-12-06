@@ -920,6 +920,10 @@ class WebTests(unittest.TestCase):
         self.assertIn("second: '2-digit'", javascript)
         self.assertIn("group.ended_at", javascript)
 
+    def test_javascript_astro_lights_leave_out_stack_frames(self):
+        javascript = (Path(__file__).resolve().parents[1] / "src" / "lumen" / "static" / "app.js").read_text()
+        self.assertIn("(group?.photos || []).filter(photo => !photo.is_stack)", javascript)
+
     def test_javascript_inspector_explains_rank_within_burst(self):
         self.run_javascript_cleanup_regression("rank-explain")
 

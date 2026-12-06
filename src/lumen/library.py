@@ -888,8 +888,10 @@ class Library:
     def _cull_plan(self, group: dict, *, redo: bool) -> tuple[list[dict], dict | None, dict | None]:
         """A burst's keepers, the frame chosen without asking the model, and the stored critique to reuse; both
         None means the burst is critiqued."""
-        kept = [photo for photo in group["photos"] if photo["decision"] != "reject"]
-        # A frame the photographer chose by hand is never critiqued or replaced, even with redo.
+        # A frame the photographer chose by hand is never critiqued or replaced, even with redo; a stack frame is
+        # never a candidate, though one that is the hand pick stays the pick.
+        kept = [photo for photo in group["photos"] if photo["decision"] != "reject"
+                and (not photo["is_stack"] or (photo["manual_pick"] and not photo["model_pick"]))]
         hand_pick = next((photo for photo in kept if photo["manual_pick"] and not photo["model_pick"]), None)
         chosen = hand_pick or (kept[0] if len(kept) == 1 else None)  # a lone keeper is its own best frame
         critique = None if chosen is not None or redo or not kept else self.latest_critique(group["id"])
@@ -1205,7 +1207,7 @@ class Library:
         if group is None:
             raise ValueError(f"unknown group ID: {group_id}")
         lights = []
-        for photo in group["photos"]:
+        for photo in (photo for photo in group["photos"] if not photo["is_stack"]):
             data = (self.catalog.get_tags(photo["id"]) or {"data": {}})["data"]
             astro = json.loads(photo["astro_json"]) if photo["astro_json"] else {}
             sky, issues = data.get("sky"), data.get("issues", [])
@@ -1860,7 +1862,8 @@ class Library:
         group = self._group(group_id)
         if group is None:
             raise ValueError(f"unknown group ID: {group_id}")
-        kept = [photo for photo in group["photos"] if photo["decision"] != "reject"]  # rank order; rejected never sent
+        kept = [photo for photo in group["photos"]  # rank order; rejected frames and stacks never sent
+                if photo["decision"] != "reject" and not photo["is_stack"]]
         if len(kept) < 2:
             raise ValueError("burst critique needs at least two frames that are not rejected")
         frames = _critique_frames(kept)
@@ -2514,6 +2517,8 @@ class Library:
             raise ValueError("astro stacking requires explicit photographer confirmation")
         if type(group_id) is not int or not (photo_ids := self.catalog.group_photo_ids(group_id)):
             raise ValueError(f"unknown group ID: {group_id}")
+        stacks = self.stack_photo_ids()
+        photo_ids = [photo_id for photo_id in photo_ids if photo_id not in stacks]  # a stack is never a light
         excluded = list(excluded_photo_ids)
         if len(set(excluded)) != len(excluded) or any(type(item) is not int or item not in photo_ids for item in excluded):
             raise ValueError("excluded photos must be unique members of the group")
@@ -2608,8 +2613,9 @@ class Library:
 
     @_coordinated
     def catalogue_stack(self, job_id: int) -> int:
-        """The finished stack's JPEG as a frame in a burst of its own, catalogued where it lies; a restack of the same
-        lights re-points that stack's frame, keeping its tags and caption. Returns the frame's photo id."""
+        """The finished stack's JPEG, catalogued where it lies, as the manual pick of its first catalogued light's
+        burst (a burst of its own when none is left); a restack of the same lights re-points that stack's frame,
+        keeping its tags, caption and pick, and moves it in only from a burst of its own. Returns the frame's id."""
         try:
             job = self.catalog.get_job(job_id)
         except ValueError:
@@ -2634,17 +2640,25 @@ class Library:
         if earlier:
             self.catalog.repoint_photo(earlier.id, str(jpeg))
         photo_id = self._import_one(jpeg, keep_tags=True)
-        if not earlier:
-            self.catalog.set_merged_into([(photo_id, Catalog.SPLIT_KEY)])
+        light = self._stack_light(artifact)
+        placing = not earlier or earlier.merged_into == Catalog.SPLIT_KEY
+        if placing:
+            self.catalog.set_merged_into([(photo_id, _stable_key(light) if light else Catalog.SPLIT_KEY)])
         # Also on a restack: the re-import read the new file, which drops a typed fix the file never carried.
         self._stack_place_from_light(photo_id, artifact)
         self._regroup_and_write_sidecars()
+        if placing and light:
+            self.set_pick(photo_id)
         self.catalog.append_event(photo_id, "stack_catalogued", {"job_id": job_id})
         return photo_id
 
+    def _stack_light(self, artifact) -> Photo | None:
+        """The stack's first light still in the catalog."""
+        return next((photo for light_id in artifact.settings.get("light_photo_ids", [])
+                     if (photo := self.catalog.get_photo(light_id))), None)
+
     def _stack_place_from_light(self, photo_id: int, artifact) -> None:
-        light = next((photo for light_id in artifact.settings.get("light_photo_ids", [])
-                      if (photo := self.catalog.get_photo(light_id))), None)
+        light = self._stack_light(artifact)
         if light and self.catalog.get_photo(photo_id).latitude is None and light.latitude is not None:
             self.set_location(photo_id, f"{light.latitude}, {light.longitude}", scope="frame")
         if light and not self.catalog.get_photo(photo_id).place and light.place:

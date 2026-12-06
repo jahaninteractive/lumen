@@ -2377,12 +2377,13 @@ document.querySelector('#start-ingest').addEventListener('click', () => ingestAc
 const ASTRO_WORDS = { queued: 'Stack prepared and queued.', running: 'Stack running.', succeeded: 'Stack finished.', failed: 'Stack failed.', cancelled: 'Stack cancelled.', interrupted: 'Stack interrupted.' };
 
 function renderAstroLights(group) {
-  const key = group ? group.photos.map(photo => photo.id).join(',') : null;
+  const lights = (group?.photos || []).filter(photo => !photo.is_stack);  // a stack is never a light
+  const key = group ? lights.map(photo => photo.id).join(',') : null;
   if (key === state.astro.lightsKey) return;
   state.astro.lightsKey = key;
   const list = document.querySelector('#astro-lights');
   list.replaceChildren();
-  (group?.photos || []).forEach(photo => {
+  lights.forEach(photo => {
     const label = document.createElement('label');
     const input = document.createElement('input');
     input.type = 'checkbox';

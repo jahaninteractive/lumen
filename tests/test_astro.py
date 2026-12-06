@@ -1206,20 +1206,104 @@ class AstroJobTests(unittest.TestCase):
     def lights_group(self):
         return self.library.catalog.get_photo(self.photo_ids[0]).group_id
 
-    def test_a_finished_stack_is_catalogued_alone_beside_its_lights(self):
+    def pick_id(self, group_id=None):
+        group_id = self.lights_group() if group_id is None else group_id
+        return next(group for group in self.library.list_groups() if group["id"] == group_id)["automatic_pick_id"]
+
+    def test_new_stack_joins_its_lights_burst_as_the_manual_pick(self):
         lights_before = self.library.catalog.group_photo_ids(self.lights_group())
         triage_before = len(self.library.astro_triage(self.lights_group())["lights"])
         job, jpeg = self.stack()
         frame = self.library.catalog.photo_by_path(str(jpeg))
         self.assertIsNotNone(frame)
         self.assertEqual("JPG", frame.format)
-        self.assertEqual([frame.id], self.library.catalog.group_photo_ids(frame.group_id))
-        self.assertEqual(lights_before, self.library.catalog.group_photo_ids(self.lights_group()))
+        self.assertEqual(self.lights_group(), frame.group_id)
+        self.assertEqual(sorted(lights_before + [frame.id]), sorted(self.library.catalog.group_photo_ids(frame.group_id)))
+        self.assertTrue(frame.manual_pick)
+        self.assertEqual(frame.id, self.pick_id())
+        self.assertEqual([frame.id], self.library.keeper_ids())
         self.assertEqual([{"job_id": job.id}], [event.details for event in self.library.catalog.events_for(frame.id)
                                                 if event.kind == "stack_catalogued"])
         self.assertEqual(triage_before, len(self.library.astro_triage(self.lights_group())["lights"]))
         self.assertTrue(jpeg.is_file() and jpeg.with_suffix(".tif").is_file())
         self.assertIsNone(self.library.catalog.photo_by_path(str(jpeg.with_suffix(".tif"))))
+
+    def test_restack_of_same_lights_leaves_a_hand_pick_alone(self):
+        self.stack()
+        self.library.set_pick(self.photo_ids[1])
+        self.scenario = "bright"
+        _, jpeg = self.stack()
+        frame = self.library.catalog.photo_by_path(str(jpeg))
+        self.assertEqual(self.lights_group(), frame.group_id)
+        self.assertEqual(self.photo_ids[1], self.pick_id())
+
+    def test_restack_moves_an_own_burst_stack_into_the_lights_burst(self):
+        from lumen.catalog import Catalog
+        _, jpeg = self.stack()
+        frame = self.library.catalog.photo_by_path(str(jpeg))
+        self.library.catalog.set_merged_into([(frame.id, Catalog.SPLIT_KEY)])  # where stacks went before this change
+        self.library.set_burst_gap(self.library.burst_gap_seconds)  # regroups
+        self.library.set_pick(self.photo_ids[0])
+        self.assertNotEqual(self.lights_group(), self.library.catalog.get_photo(frame.id).group_id)
+        self.scenario = "bright"
+        _, jpeg = self.stack()
+        restacked = self.library.catalog.photo_by_path(str(jpeg))
+        self.assertEqual((frame.id, self.lights_group()), (restacked.id, restacked.group_id))
+        self.assertEqual(frame.id, self.pick_id())
+
+    def test_stack_of_other_lights_in_the_burst_becomes_the_pick(self):
+        first, _ = self.stack()
+        second, _ = self.stack(excluded_photo_ids=[self.photo_ids[2]])
+        older, newer = self.library.catalogue_stack(first.id), self.library.catalogue_stack(second.id)
+        self.assertNotEqual(older, newer)
+        self.assertEqual(self.lights_group(), self.library.catalog.get_photo(older).group_id)
+        self.assertEqual(self.lights_group(), self.library.catalog.get_photo(newer).group_id)
+        self.assertEqual(newer, self.pick_id())
+
+    def test_stack_with_no_catalogued_light_keeps_a_burst_of_its_own(self):
+        job = self.prepare()
+        self.library.remove_group(self.group["id"])
+        self.assertEqual("succeeded", self.run_and_wait(job.id).status)
+        [artifact] = self.library.catalog.list_artifacts()
+        frame = self.library.catalog.photo_by_path(str(Path(artifact.path).parent / artifact.settings["preview"]))
+        self.assertEqual(frame.id, self.library.catalogue_stack(job.id))
+        self.assertEqual([frame.id], [photo.id for photo in self.library.catalog.list_photos()])
+        self.assertEqual("split", frame.merged_into)
+
+    def test_prepare_astro_job_and_triage_skip_stack_frames(self):
+        _, jpeg = self.stack()
+        from lumen.library import fingerprint_file
+        stack_id = self.library.catalog.photo_by_path(str(jpeg)).id
+        self.assertNotIn(stack_id, [light["photo_id"] for light in self.library.astro_triage(self.lights_group())["lights"]])
+        with patch("lumen.library.fingerprint_file", wraps=fingerprint_file) as fingerprints:
+            job = self.prepare()
+        self.assertNotIn(jpeg, [Path(call.args[0]) for call in fingerprints.call_args_list])
+        manifest = load_manifest(Path(job.manifest_path), self.settings.output_dir)
+        self.assertEqual([str(path) for path in self.lights], [frame.source for frame in manifest.lights.frames])
+        with self.assertRaises(ValueError):  # a stack is not a light, so it cannot be left out as one
+            self.prepare(excluded_photo_ids=[stack_id])
+
+    def test_cull_plan_and_critique_never_offer_a_stack_frame(self):
+        _, jpeg = self.stack()
+        stack_id = self.library.catalog.photo_by_path(str(jpeg)).id
+        group = self.library._group(self.lights_group())
+        kept, chosen, _ = self.library._cull_plan(group, redo=True)
+        self.assertEqual(stack_id, chosen["id"])  # the stack picked on catalogue stays the pick
+        self.library.catalog.set_manual_pick(self.photo_ids[0], by_model=True)  # a model's pick is not a hand pick
+        group = self.library._group(self.lights_group())
+        kept, chosen, _ = self.library._cull_plan(group, redo=True)
+        self.assertIsNone(chosen)
+        self.assertNotIn(stack_id, [photo["id"] for photo in kept])
+        self.assertEqual(set(self.photo_ids), self.library._cull_frames(group, redo=True))
+        sent = []
+
+        class Tagger:
+            def critique_burst(self, frames):
+                sent.extend(int(frame_id) for frame_id, _ in frames)
+                raise RuntimeError("no model in tests")
+        with self.assertRaises(RuntimeError):
+            self.library.critique_burst(self.lights_group(), Tagger())
+        self.assertEqual(sorted(self.photo_ids), sorted(sent))
 
     def test_catalogue_stack_is_idempotent(self):
         job, _ = self.stack()
@@ -1253,11 +1337,6 @@ class AstroJobTests(unittest.TestCase):
         self.assertIn("crop_invalidated_source_replaced", kinds)
         self.assertEqual(2, kinds.count("stack_catalogued"))
 
-    def test_a_stack_of_other_lights_is_a_second_frame(self):
-        first, _ = self.stack()
-        second, _ = self.stack(excluded_photo_ids=[self.photo_ids[2]])
-        self.assertNotEqual(self.library.catalogue_stack(first.id), self.library.catalogue_stack(second.id))
-
     def test_the_stack_takes_a_typed_position_and_place_from_its_first_light(self):
         self.library.set_location(self.photo_ids[0], "-33.5, 151.25", scope="frame")
         self.library.set_place(self.photo_ids[0], "Smoky Cape", "Australia", scope="frame", remember=False)
@@ -1281,15 +1360,6 @@ class AstroJobTests(unittest.TestCase):
             _, jpeg = self.stack(excluded_photo_ids=[self.photo_ids[2]])
         frame = self.library.catalog.photo_by_path(str(jpeg))
         self.assertEqual((-30.0, 153.0), (frame.latitude, frame.longitude))
-
-    def test_a_stack_whose_lights_left_the_catalog_is_still_catalogued(self):
-        job = self.prepare()
-        self.library.remove_group(self.group["id"])
-        self.assertEqual("succeeded", self.run_and_wait(job.id).status)
-        [artifact] = self.library.catalog.list_artifacts()
-        jpeg = Path(artifact.path).parent / artifact.settings["preview"]
-        self.assertEqual(self.library.catalog.photo_by_path(str(jpeg)).id, self.library.catalogue_stack(job.id))
-        self.assertEqual(1, len(self.library.catalog.list_photos()))
 
     def test_a_missing_jpeg_is_refused(self):
         with patch("lumen.library.Library.catalogue_stack"):  # the job's own call is not under test here
@@ -1318,7 +1388,8 @@ class AstroJobTests(unittest.TestCase):
             job, jpeg = self.stack()
         self.assertIsNotNone(self.library.catalog.photo_by_path(str(jpeg)))
         frame_id = self.library.catalogue_stack(job.id)
-        self.assertEqual([frame_id], self.library.catalog.group_photo_ids(self.library.catalog.get_photo(frame_id).group_id))
+        self.assertEqual(self.lights_group(), self.library.catalog.get_photo(frame_id).group_id)
+        self.assertEqual(frame_id, self.pick_id())
 
     def test_removing_the_stack_frame_keeps_the_jpeg(self):
         _, jpeg = self.stack()
