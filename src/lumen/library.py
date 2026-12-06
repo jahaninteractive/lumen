@@ -1508,21 +1508,22 @@ class Library:
         stacks = self.stack_photo_ids()
         bursts: dict[int, list] = {}
         for row in self.catalog.connection.execute(
-                "SELECT id, group_id, camera_id, captured_at, exposure_seconds FROM photos WHERE group_id IS NOT NULL "
+                "SELECT id, group_id, camera_id, captured_at, exposure_seconds, fingerprint FROM photos WHERE group_id IS NOT NULL "
                 "ORDER BY captured_at IS NULL, captured_at, id"):
             bursts.setdefault(row["group_id"], []).append(row)
         lights = {group_id: [row for row in rows if row["id"] not in stacks] for group_id, rows in bursts.items()}
         times = {group_id: [row["captured_at"] for row in rows if row["captured_at"]] for group_id, rows in lights.items()}
         span = {group_id: (min(found), max(found)) if found else (None, None) for group_id, found in times.items()}
         astro = {group_id for group_id, rows in bursts.items() if self.looks_astro(rows, stacks)}
-        owner = {row["id"]: group_id for group_id, rows in lights.items() for row in rows}
+        # By content, never by photo id: ids are reused after Clear, so an old job's ids can name another night's frames.
+        owner = {row["fingerprint"]: group_id for group_id, rows in lights.items() for row in rows}
         jobs: dict[int, int] = {}
         for artifact in self.catalog.list_artifacts():
             job_id = artifact.settings.get("job_id") if artifact.kind == "astro_tiff" else None
             if job_id is None or self.catalog.get_job(job_id).status != "succeeded":
                 continue
-            for light_id in artifact.settings.get("light_photo_ids", []):
-                if (group_id := owner.get(light_id)) is not None:
+            for fingerprint in artifact.settings.get("light_fingerprints", []):
+                if (group_id := owner.get(fingerprint)) is not None:
                     jobs[group_id] = max(job_id, jobs.get(group_id, job_id))
 
         def settings(group_id):
@@ -2705,9 +2706,13 @@ class Library:
         return photo_id
 
     def _stack_light(self, artifact) -> Photo | None:
-        """The stack's first light still in the catalog."""
-        return next((photo for light_id in artifact.settings.get("light_photo_ids", [])
-                     if (photo := self.catalog.get_photo(light_id))), None)
+        """The stack's first light still in the catalog, found by content: photo ids are reused after Clear."""
+        for fingerprint in artifact.settings.get("light_fingerprints", []):
+            row = self.catalog.connection.execute("SELECT id FROM photos WHERE fingerprint = ? ORDER BY id LIMIT 1",
+                                                  (fingerprint,)).fetchone()
+            if row:
+                return self.catalog.get_photo(row[0])
+        return None
 
     def _stack_place_from_light(self, photo_id: int, artifact) -> None:
         light = self._stack_light(artifact)

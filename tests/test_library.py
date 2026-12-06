@@ -4681,13 +4681,23 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual([count for _, count, _ in bursts], [len(group["photos"]) for group in groups])
         return [group["id"] for group in groups]
 
-    def _job(self, library, light_ids, status="succeeded"):
+    def _job(self, library, light_ids, status="succeeded", fingerprints=None):
         job = library.catalog.create_job(kind="astro", manifest_path="pending", log_path="pending")
         library.catalog.update_job(job.id, status="running")
         library.catalog.update_job(job.id, status=status, progress=1.0, error=None if status == "succeeded" else "boom")
+        if fingerprints is None:
+            fingerprints = [library.catalog.get_photo(light_id).fingerprint for light_id in light_ids]
         library.catalog.save_artifact(None, f"astro-job-{job.id}", "x", "astro_tiff", f"/nowhere/{job.id}.tif",
-                                      {"job_id": job.id, "light_photo_ids": light_ids}, "y")
+                                      {"job_id": job.id, "light_photo_ids": light_ids, "light_fingerprints": fingerprints}, "y")
         return job.id
+
+    def test_sequences_match_a_job_by_its_lights_content_not_reused_photo_ids(self):
+        # Photo ids are reused after Clear: an older session's job names ids that now belong to another night's frames.
+        with tempfile.TemporaryDirectory() as directory, Library(Settings(library_dir=Path(directory) / "library")) as library:
+            early, late = self._night(Path(directory), library, [("22:00:00", 2, 5), ("23:00:00", 2, 5)])
+            self._job(library, sorted(library.catalog.group_photo_ids(early)), fingerprints=["gone-1", "gone-2"])
+            self.assertEqual({late: None, early: None},
+                             {item["group_id"]: item["job_id"] for item in library.astro_sequences()})
 
     def test_sequences_lists_astro_bursts_newest_first_with_spans(self):
         with tempfile.TemporaryDirectory() as directory, Library(Settings(library_dir=Path(directory) / "library")) as library:
