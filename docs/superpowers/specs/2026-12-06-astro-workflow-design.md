@@ -1,6 +1,6 @@
 # Astro workflow design
 
-Date: 2026-12-06. Status: awaiting the photographer's approval. Target version 0.14.0.
+Date: 2026-12-06. Status: approved by the photographer on 2026-12-06. Version 0.14.0.
 
 ## Why
 
