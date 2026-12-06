@@ -440,6 +440,11 @@ kbd { display: inline-block; min-width: 1.6rem; padding: 0 .35rem; border: 1px s
 #astro-stack { position: sticky; top: calc(var(--main-top, 0px) + 1rem); margin: 0; }
 #astro-stack img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--graphite); }
 #astro-stack figcaption { margin-top: .5rem; font-size: .9rem; }
+/* A label and its select drawn as one control, the height and outline of the secondary buttons beside it. */
+.joined-select { display: inline-flex; align-items: center; gap: .75rem; min-height: 44px; padding-left: 1rem; border: 1px solid var(--line); border-radius: 6px; font-weight: 700; }
+.joined-select select { min-height: 42px; padding: 0 .5rem; border: 0; border-left: 1px solid var(--line); border-radius: 0 5px 5px 0; color: var(--paper); background: var(--graphite); color-scheme: dark; font-weight: 400; }
+.joined-select:has(select:disabled) { opacity: .5; }
+.joined-select select:disabled { opacity: 1; cursor: not-allowed; }
 .calibration-row p { margin: 0; }
 
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
