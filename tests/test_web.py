@@ -7816,6 +7816,22 @@ class AstroWebTests(unittest.TestCase):
         self.assertEqual(400, code)
         self.assertNotIn(str(self.root), body["error"])
 
+    def test_remove_tiff_route(self):
+        job_id = self.run_stack()
+        size = self.get_json(f"/api/astro/jobs/{job_id}")[1]["result"]["tiff_bytes"]
+        self.assertEqual(403, self.post_json(f"/api/astro/jobs/{job_id}/remove-tiff", {}, headers={"Origin": "https://attacker.example"})[0])
+        self.assertEqual((400, {"error": "remove-tiff takes no fields"}), self.post_json(f"/api/astro/jobs/{job_id}/remove-tiff", {"x": 1}))
+        self.assertEqual((404, {"error": "astro job is unavailable"}), self.post_json("/api/astro/jobs/9999/remove-tiff", {}))
+        code, payload = self.post_json(f"/api/astro/jobs/{job_id}/remove-tiff", {})
+        self.assertEqual((200, {"job_id": job_id, "removed_bytes": size}), (code, payload))
+        self.assertEqual((200, {"job_id": job_id, "removed_bytes": 0}), self.post_json(f"/api/astro/jobs/{job_id}/remove-tiff", {}))
+        status = self.get_json(f"/api/astro/jobs/{job_id}")[1]
+        self.assertEqual((None, None), (status["result"]["name"], status["result"]["tiff_bytes"]))
+        self.assert_safe(status)
+        _, prepared = self.prepare()
+        self.assertEqual((400, {"error": "the stack is still running"}),
+                         self.post_json(f"/api/astro/jobs/{prepared['job_id']}/remove-tiff", {}))
+
     def test_prepare_takes_a_brightness(self):
         code, payload = self.prepare()
         self.assertEqual((201, "normal"), (code, payload["brightness"]))
@@ -7916,7 +7932,8 @@ class AstroWebTests(unittest.TestCase):
         with Library(self.settings) as library:
             [artifact] = library.catalog.list_artifacts()
         stem = "2026-10-21_2200_ILCE-7CM2_28mm_f4_3x15s_ISO3200"
-        self.assertEqual({"artifact_id": artifact.id, "name": f"{stem}.tif", "preview": f"{stem}.jpg"}, finished["result"])
+        self.assertEqual({"artifact_id": artifact.id, "name": f"{stem}.tif", "preview": f"{stem}.jpg",
+                          "tiff_bytes": Path(artifact.path).stat().st_size}, finished["result"])
         with patch("lumen.web.sys.platform", "darwin"), patch("lumen.web.subprocess.run") as run:
             run.return_value = subprocess.CompletedProcess([], 0, "", "")
             code, payload = self.post_json(f"/api/astro/jobs/{job_id}/reveal", {})

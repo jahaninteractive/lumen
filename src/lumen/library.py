@@ -2699,6 +2699,30 @@ class Library:
             self.catalog.append_event(photo_id, "stack_restretched", {"job_id": job_id, "brightness": brightness})
         return {"brightness": brightness, "photo_id": photo_id}
 
+    @_coordinated
+    def remove_stack_tiff(self, job_id: int) -> dict:
+        """Delete a finished stack's TIFF, and only it, from the library's output folder; the JPEG, its frame and the
+        debrief stay. A TIFF already gone answers 0 bytes and records nothing."""
+        try:
+            job = self.catalog.get_job(job_id)
+        except ValueError:
+            raise LookupError("astro job is unavailable") from None
+        if job.kind != "astro":
+            raise LookupError("astro job is unavailable")
+        if job.status in ("queued", "running"):
+            raise ValueError("the stack is still running")
+        artifact = next((item for item in self.catalog.list_artifacts()
+                         if item.kind == "astro_tiff" and item.settings.get("job_id") == job_id), None)
+        tiff = Path(artifact.path).resolve() if artifact else None
+        if tiff is None or not tiff.is_file():
+            return {"job_id": job_id, "removed_bytes": 0}
+        if not tiff.is_relative_to(self.settings.output_dir.resolve()):
+            raise ValueError("this stack's TIFF is outside the library")
+        size = tiff.stat().st_size
+        tiff.unlink()
+        self.catalog.append_event(None, "stack_tiff_removed", {"job_id": job_id, "bytes": size})
+        return {"job_id": job_id, "removed_bytes": size}
+
     def stack_brightness(self, job_id: int, manifest) -> str | None:
         """The brightness the stack's JPEG was last stretched at: a re-stretch, else the manifest's (None when older)."""
         row = self.catalog.connection.execute("""
@@ -2801,7 +2825,10 @@ class Library:
         if job.kind == "astro" and job.result_path is not None:
             for artifact in self.catalog.list_artifacts():
                 if artifact.kind == "astro_tiff" and artifact.settings.get("job_id") == job_id:
-                    result = {"artifact_id": artifact.id, "name": Path(artifact.path).name}
+                    tiff = Path(artifact.path)
+                    tiff_bytes = tiff.stat().st_size if tiff.is_file() else None
+                    result = {"artifact_id": artifact.id, "name": tiff.name if tiff_bytes is not None else None,
+                              "tiff_bytes": tiff_bytes}
                     if preview := _astro_preview_name(artifact):
                         result["preview"] = preview
         return {"job_id": job.id, "kind": job.kind, "status": job.status, "progress": job.progress,

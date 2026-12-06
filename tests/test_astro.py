@@ -947,8 +947,8 @@ class AstroJobTests(unittest.TestCase):
         self.assertEqual(0, artifact.settings["exit_code"])
         self.assertEqual((16,), tuple(artifact.settings["bits_per_sample"]))
         self.assertEqual(f"{stem}.jpg", artifact.settings["preview"])
-        self.assertEqual({"artifact_id": artifact.id, "name": f"{stem}.tif", "preview": f"{stem}.jpg"},
-                         self.library.job_status(job.id)["result"])
+        self.assertEqual({"artifact_id": artifact.id, "name": f"{stem}.tif", "preview": f"{stem}.jpg",
+                          "tiff_bytes": result.stat().st_size}, self.library.job_status(job.id)["result"])
         for photo_id in self.photo_ids[:2]:
             events = [event for event in self.library.catalog.events_for(photo_id) if event.kind == "astro_stacked"]
             self.assertEqual(1, len(events))
@@ -1465,6 +1465,75 @@ class AstroJobTests(unittest.TestCase):
         jpeg.unlink()
         with self.assertRaisesRegex(ValueError, "this stack has no TIFF and JPEG to re-stretch"):
             self.library.restretch_stack(job.id, "normal")
+
+    def tiff_removals(self):
+        return [event.details for event in self.library.catalog.events_for(None) if event.kind == "stack_tiff_removed"]
+
+    def test_remove_stack_tiff_deletes_only_the_tiff(self):
+        before = self.snapshot()
+        job, jpeg = self.stack()
+        tiff = jpeg.with_suffix(".tif")
+        size = tiff.stat().st_size
+        frame = self.library.catalog.photo_by_path(str(jpeg))
+        others = sorted(path for path in jpeg.parent.rglob("*") if path != tiff)
+        self.assertEqual({"job_id": job.id, "removed_bytes": size}, self.library.remove_stack_tiff(job.id))
+        self.assertFalse(tiff.exists())
+        self.assertEqual(others, sorted(jpeg.parent.rglob("*")))
+        self.assertEqual(before, self.snapshot())
+        self.assertEqual(frame.id, self.library.catalog.photo_by_path(str(jpeg)).id)
+        self.assertEqual(jpeg, self.library.astro_preview(job.id))
+        self.assertEqual(frame.id, self.library.catalogue_stack(job.id))
+        self.assertEqual("normal", self.library.job_status(job.id)["brightness"])
+        self.assertEqual([{"job_id": job.id, "bytes": size}], self.tiff_removals())
+
+    def test_remove_stack_tiff_twice_answers_zero(self):
+        job, jpeg = self.stack()
+        self.library.remove_stack_tiff(job.id)
+        self.assertEqual({"job_id": job.id, "removed_bytes": 0}, self.library.remove_stack_tiff(job.id))
+        self.assertEqual(1, len(self.tiff_removals()))
+        self.scenario = "bright"
+        other, jpeg = self.stack(excluded_photo_ids=[self.photo_ids[2]])
+        jpeg.with_suffix(".tif").unlink()  # deleted in Finder
+        self.assertEqual({"job_id": other.id, "removed_bytes": 0}, self.library.remove_stack_tiff(other.id))
+        self.assertEqual(1, len(self.tiff_removals()))
+
+    def test_remove_stack_tiff_refuses_a_running_job(self):
+        job = self.prepare()
+        with self.assertRaisesRegex(ValueError, "the stack is still running"):
+            self.library.remove_stack_tiff(job.id)
+        self.library.catalog.update_job(job.id, status="running")
+        with self.assertRaisesRegex(ValueError, "the stack is still running"):
+            self.library.remove_stack_tiff(job.id)
+        other = self.library.catalog.create_job(kind="export", manifest_path="/x/m.json", log_path="/x/l.log")
+        for unknown in (job.id + 100, other.id):
+            with self.assertRaisesRegex(LookupError, "astro job is unavailable"):
+                self.library.remove_stack_tiff(unknown)
+
+    def test_remove_stack_tiff_leaves_a_tiff_outside_the_output_folder(self):
+        job, jpeg = self.stack()
+        outside = self.root / "elsewhere.tif"
+        outside.write_bytes(b"not ours")
+        self.library.catalog.connection.execute("UPDATE artifacts SET path = ? WHERE kind = 'astro_tiff'", (str(outside),))
+        self.library.catalog.connection.commit()
+        with self.assertRaises(ValueError):
+            self.library.remove_stack_tiff(job.id)
+        self.assertTrue(outside.is_file())
+
+    def test_job_status_reports_tiff_bytes_then_none(self):
+        job, jpeg = self.stack()
+        size = jpeg.with_suffix(".tif").stat().st_size
+        result = self.library.job_status(job.id)["result"]
+        self.assertEqual((jpeg.with_suffix(".tif").name, size, jpeg.name), (result["name"], result["tiff_bytes"], result["preview"]))
+        self.library.remove_stack_tiff(job.id)
+        result = self.library.job_status(job.id)["result"]
+        self.assertEqual((None, None, jpeg.name), (result["name"], result["tiff_bytes"], result["preview"]))
+        self.assertIn("artifact_id", result)
+
+    def test_restretch_after_removal_is_refused(self):
+        job, _ = self.stack()
+        self.library.remove_stack_tiff(job.id)
+        with self.assertRaisesRegex(ValueError, "this stack has no TIFF and JPEG to re-stretch"):
+            self.library.restretch_stack(job.id, "brighter")
 
     def test_run_rejects_non_astro_or_tampered_jobs(self):
         job = self.prepare()

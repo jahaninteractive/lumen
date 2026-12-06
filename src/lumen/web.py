@@ -1305,6 +1305,16 @@ def make_server(settings: Settings, host: str = "127.0.0.1", port: int = 8765) -
                             return
                     self._send_json({"photo_id": photo_id})
                     return
+                match = re.fullmatch(r"/api/astro/jobs/(\d+)/remove-tiff", path)
+                if match:
+                    if payload:
+                        raise ValueError("remove-tiff takes no fields")
+                    with Library(settings) as library:
+                        try:
+                            self._send_json(library.remove_stack_tiff(int(match.group(1))))
+                        except LookupError:
+                            self._send_json({"error": "astro job is unavailable"}, status=HTTPStatus.NOT_FOUND)
+                    return
                 match = re.fullmatch(r"/api/astro/jobs/(\d+)/brightness", path)
                 if match:  # Siril runs with the mutation lock released; the lock is taken only to record the change.
                     if payload.keys() != {"brightness"} or type(payload["brightness"]) is not str or payload["brightness"] not in BRIGHTNESS:
