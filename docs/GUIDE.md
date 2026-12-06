@@ -1151,7 +1151,7 @@ original. Frames whose original changed since import are skipped and logged.
 
 ## Stack a night sky
 
-![The Astro tab after a four-light stack: the debrief says the exposures ran past the star-trail limit, SteadyShot was on and no darks were used, and proposes next time's settings beside the stretched preview.](images/astro.jpg)
+![The Astro tab: on the left a sequence of six lights with their times as ticked thumbnails, on the right the finished stack of a lighthouse under a sky full of stars](images/astro.jpg)
 
 The **Astro** tab turns a night's sequence into one managed Siril stack. Lumen
 never changes the originals: it links the chosen lights into
