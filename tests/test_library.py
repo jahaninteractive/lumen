@@ -4667,6 +4667,83 @@ class LibraryTests(unittest.TestCase):
             self._set_exposure(library, second, 0.5)
             self.assertEqual([2.0, 2.0], [library.straighten_auto(photo_id) for photo_id in (first, second)])
 
+    def _night(self, root, library, bursts):
+        """bursts: (start "HH:MM:SS", frames 10 s apart, exposure); returns the group ids in start order."""
+        night = root / "night"; night.mkdir()
+        for burst, (start, count, exposure) in enumerate(bursts):
+            for index in range(count):
+                image = Image.new("RGB", (120, 90), (0, 0, 40)); exif = Image.Exif()
+                hour, minute, second = map(int, start.split(":"))
+                exif[36867] = f"2026:10:22 {hour:02d}:{minute:02d}:{second + index * 10:02d}"; exif[33434] = exposure
+                image.save(night / f"s{burst}_{index}.jpg", exif=exif)
+        library.import_path(night)
+        groups = sorted(library.list_groups(), key=lambda group: group["started_at"])
+        self.assertEqual([count for _, count, _ in bursts], [len(group["photos"]) for group in groups])
+        return [group["id"] for group in groups]
+
+    def _job(self, library, light_ids, status="succeeded"):
+        job = library.catalog.create_job(kind="astro", manifest_path="pending", log_path="pending")
+        library.catalog.update_job(job.id, status="running")
+        library.catalog.update_job(job.id, status=status, progress=1.0, error=None if status == "succeeded" else "boom")
+        library.catalog.save_artifact(None, f"astro-job-{job.id}", "x", "astro_tiff", f"/nowhere/{job.id}.tif",
+                                      {"job_id": job.id, "light_photo_ids": light_ids}, "y")
+        return job.id
+
+    def test_sequences_lists_astro_bursts_newest_first_with_spans(self):
+        with tempfile.TemporaryDirectory() as directory, Library(Settings(library_dir=Path(directory) / "library")) as library:
+            short, early, late = self._night(Path(directory), library, [("21:00:00", 1, 5), ("22:00:00", 3, 5), ("23:00:00", 2, 5)])
+            stack = max(library.catalog.group_photo_ids(early))
+            library.catalog.append_event(stack, "stack_catalogued", {"job_id": 1})
+            sequences = library.astro_sequences()
+            self.assertEqual([late, early], [item["group_id"] for item in sequences])
+            first = sequences[1]
+            self.assertEqual({"group_id", "started_at", "ended_at", "light_count", "exposure_seconds", "iso", "aperture",
+                              "focal_length", "job_id", "previous", "next"}, set(first))
+            self.assertEqual((2, 5.0, None, None, None, None, None, None),
+                             (first["light_count"], first["exposure_seconds"], first["iso"], first["aperture"],
+                              first["focal_length"], first["job_id"], first["previous"], first["next"]))
+            self.assertEqual(("22:00:00", "22:00:10"), (first["started_at"][11:19], first["ended_at"][11:19]),
+                             "the stack frame is not part of the span")
+
+    def test_sequences_names_the_newest_succeeded_job_for_a_burst(self):
+        with tempfile.TemporaryDirectory() as directory, Library(Settings(library_dir=Path(directory) / "library")) as library:
+            early, late = self._night(Path(directory), library, [("22:00:00", 2, 5), ("23:00:00", 2, 5)])
+            first, second = sorted(library.catalog.group_photo_ids(early))
+            self._job(library, [first, second])
+            newest = self._job(library, [second])  # the stack itself may lie in a burst of its own: lights find it
+            self._job(library, [first], status="failed")
+            self.assertEqual({late: None, early: newest},
+                             {item["group_id"]: item["job_id"] for item in library.astro_sequences()})
+
+    def test_sequences_offers_neighbours_within_the_window_same_camera(self):
+        with tempfile.TemporaryDirectory() as directory, Library(Settings(library_dir=Path(directory) / "library")) as library:
+            one, two, three = self._night(Path(directory), library, [("22:00:00", 2, 5), ("22:01:00", 3, 5), ("22:12:00", 2, 5)])
+            middle = next(item for item in library.astro_sequences() if item["group_id"] == two)
+            self.assertIsNone(middle["next"], "an 11 minute gap is too far")
+            previous = middle["previous"]
+            self.assertEqual({"group_id": one, "light_count": 2, "same_settings": True},
+                             {key: previous[key] for key in ("group_id", "light_count", "same_settings")})
+            self.assertEqual(("22:00:00", "22:00:10"), (previous["started_at"][11:19], previous["ended_at"][11:19]))
+            library.catalog.connection.execute("UPDATE photos SET camera_id = 'another body' WHERE group_id = ?", (one,))
+            library.catalog.connection.commit()
+            self.assertIsNone(next(item for item in library.astro_sequences() if item["group_id"] == two)["previous"])
+
+    def test_sequences_includes_the_selected_burst_when_not_astro(self):
+        with tempfile.TemporaryDirectory() as directory, Library(Settings(library_dir=Path(directory) / "library")) as library:
+            short, astro = self._night(Path(directory), library, [("21:00:00", 1, 5), ("22:00:00", 2, 5)])
+            self.assertEqual([astro], [item["group_id"] for item in library.astro_sequences()])
+            self.assertEqual([astro, short], [item["group_id"] for item in library.astro_sequences(short)])
+            self.assertEqual(1, library.astro_sequences(short)[1]["light_count"])
+
+    def test_sequences_neighbour_reports_same_settings_false_on_exposure_change(self):
+        # ISO and aperture are not stored on a frame, so exposure is the setting that can be compared.
+        with tempfile.TemporaryDirectory() as directory, Library(Settings(library_dir=Path(directory) / "library")) as library:
+            one, two = self._night(Path(directory), library, [("22:00:00", 2, 5), ("22:01:00", 2, 5)])
+            library.catalog.connection.execute("UPDATE photos SET exposure_seconds = 8 WHERE group_id = ?", (one,))
+            library.catalog.connection.commit()
+            later = next(item for item in library.astro_sequences() if item["group_id"] == two)
+            self.assertFalse(later["previous"]["same_settings"])
+
     def _burst(self, root, count=3):
         for index in range(count):
             image = Image.new("RGB", (120, 90), (index * 30, 0, 0))

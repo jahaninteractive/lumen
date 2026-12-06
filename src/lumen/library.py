@@ -1500,6 +1500,58 @@ class Library:
                 photo["is_stack"] = photo["id"] in stacks
         return groups
 
+    def astro_sequences(self, selected_group_id: int | None = None) -> list[dict]:
+        """Every burst that looks_astro (and the selected one whatever it is), newest first, whatever Review's filters
+        say: its lights' span and first light's settings, its newest succeeded stack job, and its neighbours in time
+        when they are the same camera, look astro too and lie within BELONGS_WITH_WINDOW_SECONDS. ISO, aperture and
+        focal length are not stored on a frame, so they are None and same_settings compares exposure alone."""
+        stacks = self.stack_photo_ids()
+        bursts: dict[int, list] = {}
+        for row in self.catalog.connection.execute(
+                "SELECT id, group_id, camera_id, captured_at, exposure_seconds FROM photos WHERE group_id IS NOT NULL "
+                "ORDER BY captured_at IS NULL, captured_at, id"):
+            bursts.setdefault(row["group_id"], []).append(row)
+        lights = {group_id: [row for row in rows if row["id"] not in stacks] for group_id, rows in bursts.items()}
+        times = {group_id: [row["captured_at"] for row in rows if row["captured_at"]] for group_id, rows in lights.items()}
+        span = {group_id: (min(found), max(found)) if found else (None, None) for group_id, found in times.items()}
+        astro = {group_id for group_id, rows in bursts.items() if self.looks_astro(rows, stacks)}
+        owner = {row["id"]: group_id for group_id, rows in lights.items() for row in rows}
+        jobs: dict[int, int] = {}
+        for artifact in self.catalog.list_artifacts():
+            job_id = artifact.settings.get("job_id") if artifact.kind == "astro_tiff" else None
+            if job_id is None or self.catalog.get_job(job_id).status != "succeeded":
+                continue
+            for light_id in artifact.settings.get("light_photo_ids", []):
+                if (group_id := owner.get(light_id)) is not None:
+                    jobs[group_id] = max(job_id, jobs.get(group_id, job_id))
+
+        def settings(group_id):
+            first = lights[group_id][0] if lights[group_id] else None
+            return first["exposure_seconds"] if first else None
+
+        timeline = sorted((group_id for group_id in bursts if span[group_id][0]), key=lambda group_id: (span[group_id][0], group_id))
+
+        def neighbour(group_id, step):
+            index = timeline.index(group_id) + step if group_id in timeline else -1
+            if not 0 <= index < len(timeline):
+                return None
+            other = timeline[index]
+            earlier, later = (other, group_id) if step < 0 else (group_id, other)
+            gap = (_utc(datetime.fromisoformat(span[later][0]))
+                   - _utc(datetime.fromisoformat(span[earlier][1]))).total_seconds()
+            if (other not in astro or gap > BELONGS_WITH_WINDOW_SECONDS
+                    or lights[other][0]["camera_id"] != lights[group_id][0]["camera_id"]):
+                return None
+            return {"group_id": other, "light_count": len(lights[other]), "started_at": span[other][0],
+                    "ended_at": span[other][1], "same_settings": settings(other) == settings(group_id)}
+
+        listed = sorted(astro | ({selected_group_id} & bursts.keys()),
+                        key=lambda group_id: (span[group_id][0] or "", group_id), reverse=True)
+        return [{"group_id": group_id, "started_at": span[group_id][0], "ended_at": span[group_id][1],
+                 "light_count": len(lights[group_id]), "exposure_seconds": settings(group_id),
+                 "iso": None, "aperture": None, "focal_length": None, "job_id": jobs.get(group_id),
+                 "previous": neighbour(group_id, -1), "next": neighbour(group_id, 1)} for group_id in listed]
+
     def belongs_with(self, photo_id: int, filters: GroupFilters | None = None) -> dict:
         """Advisory: the nearby bursts (same camera, within BELONGS_WITH_WINDOW_SECONDS) whose frames look most like
         this one by Vision feature-print distance, nearest first. Missing prints are computed in one helper run."""

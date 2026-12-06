@@ -7832,6 +7832,19 @@ class AstroWebTests(unittest.TestCase):
         self.assertEqual((400, {"error": "the stack is still running"}),
                          self.post_json(f"/api/astro/jobs/{prepared['job_id']}/remove-tiff", {}))
 
+    def test_sequences_route(self):
+        job_id = self.run_stack()
+        code, payload = self.get_json(f"/api/astro/sequences?group_id={self.group['id']}")
+        self.assertEqual(200, code, payload)
+        [sequence] = [item for item in payload["sequences"] if item["group_id"] == self.group["id"]]
+        self.assertEqual(job_id, sequence["job_id"])
+        self.assertEqual(3, sequence["light_count"])
+        self.assert_safe(payload)
+        self.assertIn("sequences", self.get_json("/api/astro/sequences")[1])
+        for query in ("group_id=x", "group_id=1&group_id=2", "other=1"):
+            with self.subTest(query=query):
+                self.assertEqual(400, self.get_json(f"/api/astro/sequences?{query}")[0])
+
     def test_prepare_takes_a_brightness(self):
         code, payload = self.prepare()
         self.assertEqual((201, "normal"), (code, payload["brightness"]))

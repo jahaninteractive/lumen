@@ -471,6 +471,18 @@ def make_server(settings: Settings, host: str = "127.0.0.1", port: int = 8765) -
                 with Library(settings) as library:
                     self._send_json({"jobs": library.list_job_status()})
                 return
+            if path == "/api/astro/sequences":
+                query = parse_qs(urlparse(self.path).query, keep_blank_values=True)
+                try:
+                    if not set(query) <= {"group_id"} or any(len(values) != 1 or not values[0].isdecimal()
+                                                             for values in query.values()):
+                        raise ValueError("sequences takes one integer group_id")
+                    with Library(settings) as library:
+                        selected = int(query["group_id"][0]) if query else None
+                        self._send_json({"sequences": library.astro_sequences(selected)})
+                except ValueError as error:
+                    self._send_json({"error": public_message(str(error))}, status=HTTPStatus.BAD_REQUEST)
+                return
             match = re.fullmatch(r"/api/astro/jobs/(\d+)/debrief", path)
             if match:
                 query = parse_qs(urlparse(self.path).query, keep_blank_values=True)
