@@ -175,17 +175,29 @@
           <p class="quiet">Shooting for a good stack: keep every light at the same exposure, ISO and aperture. Keep exposures short enough that stars stay points, about 5 seconds at 28 mm f/4 on a high-resolution body (the NPF rule; the 500 rule is too long for these sensors). Take more frames rather than longer ones: 15 to 30 lights, since noise falls with the square root of the count, so 4 frames only halve it. Add about 10 darks with the lens cap on, at the same exposure, ISO and temperature.</p>
           </details>
           <p id="astro-availability" class="quiet">Checking Siril…</p>
-          <div class="astro-setup">
-          <fieldset id="astro-lights-group">
-            <legend>Lights to include <span id="astro-group-count" class="quiet">No batch selected</span></legend>
-            <div id="astro-lights" class="scope-options"></div>
-          </fieldset>
-          <div class="button-row">
-            <button type="button" id="triage-astro" class="secondary ai" aria-describedby="ai-availability" disabled>Triage lights</button>
-            <button type="button" id="exclude-flagged" class="secondary" aria-haspopup="dialog" disabled>Exclude flagged lights (0)</button>
-          </div>
-          <fieldset>
-            <legend>Calibration folders (optional)</legend>
+          <div class="astro-layout">
+          <div id="astro-setup" class="astro-setup">
+          <section class="astro-box" aria-labelledby="astro-sequence-heading">
+            <h3 id="astro-sequence-heading">Sequence</h3>
+            <label for="astro-sequence" class="astro-field">Bursts that look like astro <select id="astro-sequence"><option value="">Choose a sequence</option></select></label>
+            <p id="astro-sequence-facts" class="quiet"></p>
+            <fieldset id="astro-lights-group">
+              <legend>Lights to include <span id="astro-group-count" class="quiet">No batch selected</span></legend>
+              <p class="quiet">Untick a light to leave it out. A light triage flagged says why under it.</p>
+              <div id="astro-lights" class="astro-lights"></div>
+            </fieldset>
+            <button type="button" id="astro-add-previous" class="secondary astro-add" hidden></button>
+            <button type="button" id="astro-add-next" class="secondary astro-add" hidden></button>
+            <div class="button-row">
+              <button type="button" id="triage-astro" class="secondary ai" aria-describedby="ai-availability" disabled>Triage lights</button>
+              <button type="button" id="exclude-flagged" class="secondary" aria-haspopup="dialog" disabled>Leave out flagged (0)</button>
+            </div>
+          </section>
+          <section class="astro-box" aria-labelledby="astro-stack-heading">
+            <h3 id="astro-stack-heading">Stack</h3>
+            <fieldset id="astro-recipe"><legend>Mount</legend><div class="scope-options"><label><input type="radio" name="astro-recipe" value="tracked" checked> Tracked</label><label><input type="radio" name="astro-recipe" value="untracked"> Tripod (untracked)</label></div></fieldset>
+            <fieldset id="astro-options"><legend>Options</legend><div class="scope-options"><label><input type="checkbox" id="astro-foreground"> Sharp foreground (stacks the ground separately; for tripod shots)</label><label><input type="checkbox" id="astro-white-balance" checked> Camera white balance</label><label for="astro-brightness">Brightness <select id="astro-brightness"><option value="darker">Darker</option><option value="normal" selected>Normal</option><option value="brighter">Brighter</option></select></label></div></fieldset>
+            <details id="astro-calibration"><summary>Calibration frames · <span id="astro-calibration-summary">none</span></summary>
             <div class="calibration">
             <div class="calibration-row">
               <p id="astro-darks-label">Dark frames</p>
@@ -206,25 +218,36 @@
               <button type="button" id="reset-astro-biases" class="secondary" disabled>No biases</button>
             </div>
             </div>
-          </fieldset>
-          <fieldset id="astro-recipe"><legend>Recipe</legend><div class="scope-options"><label><input type="radio" name="astro-recipe" value="tracked" checked> Tracked (global star alignment)</label><label><input type="radio" name="astro-recipe" value="untracked"> Untracked wide-field (two-pass alignment, keeps the common area)</label></div></fieldset>
-          <fieldset id="astro-options"><legend>Options</legend><div class="scope-options"><label><input type="checkbox" id="astro-white-balance" checked> Camera white balance</label><label><input type="checkbox" id="astro-foreground"> Sharp foreground (stacks the ground separately; for tripod shots)</label><label for="astro-brightness">Brightness <select id="astro-brightness"><option value="darker">Darker</option><option value="normal" selected>Normal</option><option value="brighter">Brighter</option></select></label></div></fieldset>
-          <p><label for="astro-place">Where you shot <select id="astro-place"><option value="dark_site">Dark site</option><option value="city">City or light pollution</option><option value="ship">Ship or boat</option><option value="handheld">Handheld</option></select></label></p>
-          <div class="scope-options">
-            <label for="astro-confirm"><input type="checkbox" id="astro-confirm"> I confirm these lights are one astro sequence and Lumen may prepare a managed Siril stack</label>
+            </details>
+            <div class="button-row">
+              <button type="button" id="stack-astro" disabled>Stack 0 lights</button>
+              <button type="button" id="cancel-astro" class="danger" disabled>Cancel stack</button>
+            </div>
+            <p id="astro-progress-label">Stack progress</p>
+            <progress id="astro-progress" aria-labelledby="astro-progress-label" max="100" value="0"></progress>
+            <p id="astro-status" role="status" aria-live="polite"></p>
+            <ul id="astro-warnings" aria-label="Stacking warnings"></ul>
+            <p id="astro-summary" class="quiet"></p>
+          </section>
           </div>
-          <div class="button-row">
-            <button type="button" id="prepare-astro" disabled>Prepare stack</button>
-            <button type="button" id="run-astro" disabled>Run stack</button>
-            <button type="button" id="cancel-astro" class="danger" disabled>Cancel stack</button>
-            <button type="button" id="reveal-astro" class="secondary" disabled>Show job folder in Finder</button>
+          <div id="astro-result" class="astro-result">
+          <p id="astro-result-empty" class="astro-empty">No stack for this sequence yet. Tick its lights on the left and press Stack; the result shows here.</p>
+          <figure id="astro-stack" hidden>
+            <a id="astro-stack-link" target="_blank" rel="noopener"><img id="astro-stack-image" alt=""></a>
+            <figcaption><span id="astro-stack-name" class="path"></span> <span class="quiet">Siril's auto-stretch of the stack. Opens full size in a new tab.</span></figcaption>
+          </figure>
+          <div id="astro-result-actions" class="button-row astro-actions" hidden>
+            <label for="astro-job-brightness" class="joined-select">Stack brightness <select id="astro-job-brightness" aria-describedby="astro-brightness-note" disabled><option value="" hidden>As stacked</option><option value="darker">Darker</option><option value="normal">Normal</option><option value="brighter">Brighter</option></select></label>
+            <button type="button" id="review-astro" class="secondary ai" aria-describedby="ai-availability" disabled>Look at the stack</button>
+            <button type="button" id="open-astro" class="secondary" disabled>Open in Review</button>
+            <span class="astro-tiff"><span id="astro-tiff-size"></span> <button type="button" id="remove-astro-tiff" class="secondary" aria-haspopup="dialog" disabled>Remove TIFF</button></span>
           </div>
-          </div>
-          <div class="astro-result">
-          <div>
-          <p id="astro-summary"></p>
-          <section id="astro-debrief" aria-labelledby="astro-debrief-heading" hidden>
-            <h3 id="astro-debrief-heading">Debrief</h3>
+          <p id="astro-brightness-note" class="quiet" hidden>The TIFF was removed; stack again to change brightness.</p>
+          <p id="astro-pick-note" class="quiet" hidden>This stack is the pick for its burst. All keepers will tag and export it in place of a light.</p>
+          <p id="astro-review-task" class="ai-task" hidden></p>
+          <ul id="astro-review-notes" aria-label="Notes on the stack"></ul>
+          <details id="astro-debrief" hidden><summary id="astro-debrief-summary">Debrief</summary>
+            <p><label for="astro-place">Where you shot <select id="astro-place"><option value="dark_site">Dark site</option><option value="city">City or light pollution</option><option value="ship">Ship or boat</option><option value="handheld">Handheld</option></select></label></p>
             <h4 id="astro-happened-label">What happened</h4>
             <ul id="astro-happened" aria-labelledby="astro-happened-label"></ul>
             <h4 id="astro-try-now-label">Try now</h4>
@@ -232,25 +255,13 @@
             <h4 id="astro-next-label">Next time</h4>
             <p id="astro-next-settings"></p>
             <ul id="astro-next-reasons" aria-labelledby="astro-next-label"></ul>
-            <div class="button-row">
-              <button type="button" id="open-astro" class="secondary" disabled>Open in Review</button>
-              <button type="button" id="review-astro" class="secondary ai" aria-describedby="ai-availability" disabled>Look at the stack</button>
-              <label for="astro-job-brightness" class="joined-select">Stack brightness <select id="astro-job-brightness" disabled><option value="" hidden>As stacked</option><option value="darker">Darker</option><option value="normal">Normal</option><option value="brighter">Brighter</option></select></label>
-            </div>
-            <p id="astro-review-task" class="ai-task" hidden></p>
-            <ul id="astro-review-notes" aria-label="Notes on the stack"></ul>
-          </section>
-          <ul id="astro-warnings" aria-label="Stacking warnings"></ul>
-          <p id="astro-progress-label">Stack progress</p>
-          <progress id="astro-progress" aria-labelledby="astro-progress-label" max="100" value="0"></progress>
-          <p id="astro-status" role="status" aria-live="polite"></p>
-          <div id="astro-paths" class="recovery" aria-label="Managed job files"></div>
-          <pre id="astro-log" class="log" aria-label="Siril log tail"></pre>
+          </details>
+          <details id="astro-files"><summary>Siril log and job folder</summary>
+            <div id="astro-paths" class="recovery" aria-label="Managed job files"></div>
+            <pre id="astro-log" class="log" aria-label="Siril log tail"></pre>
+            <button type="button" id="reveal-astro" class="secondary" disabled>Show job folder in Finder</button>
+          </details>
           </div>
-          <figure id="astro-stack" hidden>
-            <a id="astro-stack-link" target="_blank" rel="noopener"><img id="astro-stack-image" alt=""></a>
-            <figcaption><span id="astro-stack-name" class="path"></span> <span class="quiet">Siril's auto-stretch of the stack. Opens full size in a new tab.</span></figcaption>
-          </figure>
           </div>
         </section>
         <section id="map-panel" role="tabpanel" aria-labelledby="map-tab" tabindex="0" hidden>
@@ -742,6 +753,16 @@
       <p id="exclude-confirm-text"></p>
       <div class="button-row">
         <button type="button" id="exclude-confirm-yes">Confirm</button>
+        <button type="submit" class="secondary">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="astro-tiff-confirm" aria-labelledby="astro-tiff-confirm-text">
+    <form method="dialog">
+      <p id="astro-tiff-confirm-text"></p>
+      <div class="button-row">
+        <button type="button" id="astro-tiff-confirm-yes" class="danger">Remove TIFF</button>
         <button type="submit" class="secondary">Cancel</button>
       </div>
     </form>

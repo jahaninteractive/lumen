@@ -3,7 +3,8 @@ const CULLING_JOBS = ['import', 'ingest'];  // jobs that only add frames, so cul
 const state = {
   groups: [], photoCount: 0, selectedId: null, selectedGroupId: null, status: null, profile: null, acting: false, composition: null, critique: null, recommendedCropId: null, compositionRequest: 0, reviewRequest: 0,
   rejectSuggestions: [], job: null, jobTimer: null, jobRequest: 0, details: null, rejectedCount: 0, keeperCount: 0, shown: 200, focusedId: null, compare: [],
-  astro: { job: null, folders: { darks: null, flats: null, biases: null }, lightsKey: null, triage: null },
+  // rail: the rail's shown state held while Astro has it hidden (null off Astro); shownGroupId: whose stack the result column shows.
+  astro: { job: null, folders: { darks: null, flats: null, biases: null }, lightsKey: null, triage: null, sequences: [], rail: null, shownGroupId: null },
   // Develop holds only the fields the photographer touched; saved is the last body the server was given.
   develop: { photoId: null, fields: {}, saved: '{}', ready: false, neutral: null, defaults: {}, supported: {}, native: null, zoomShown: false, histogram: {}, controller: null, drag: null, beforeAdvice: null, advice: null, straightenAuto: null, measuring: null },
   mergeSelection: new Set(), mergeAnchor: null, clearedFrames: 0,
@@ -2223,6 +2224,7 @@ function watchJob(job) {
     if (JOB_ACTIVE.includes(previous)) {
       load().catch(error => announce(error.message));
       if (['triage', 'tag'].includes(job.kind) && state.selectedGroupId !== null) loadAstroTriage(state.selectedGroupId);
+      if (job.kind === 'astro') loadAstroSequences();  // "stacked" and the pick follow a finished stack
       if (document.querySelector('#clear-tab').getAttribute('aria-selected') === 'true') loadCleared();
     }
   }
@@ -2374,10 +2376,11 @@ document.querySelector('#start-ingest').addEventListener('click', () => ingestAc
   document.querySelector('#ingest-status').textContent = 'Ingest started. The card is only read; progress appears in the job strip.';
 }));
 
-const ASTRO_WORDS = { queued: 'Stack prepared and queued.', running: 'Stack running.', succeeded: 'Stack finished.', failed: 'Stack failed.', cancelled: 'Stack cancelled.', interrupted: 'Stack interrupted.' };
+const ASTRO_WORDS = { queued: 'Stack queued.', running: 'Stack running.', succeeded: 'Stack finished.', failed: 'Stack failed.', cancelled: 'Stack cancelled.', interrupted: 'Stack interrupted.' };
 
 function renderAstroLights(group) {
-  const lights = (group?.photos || []).filter(photo => !photo.is_stack);  // a stack is never a light
+  // A stack is never a light; lights read in shooting order, not by rank.
+  const lights = (group?.photos || []).filter(photo => !photo.is_stack).sort((a, b) => (a.captured_at || '').localeCompare(b.captured_at || ''));
   const key = group ? lights.map(photo => photo.id).join(',') : null;
   if (key === state.astro.lightsKey) return;
   state.astro.lightsKey = key;
@@ -2390,12 +2393,16 @@ function renderAstroLights(group) {
     input.checked = true;
     input.dataset.id = photo.id;
     input.addEventListener('change', updateWorkflow);
-    const name = document.createElement('span');
-    name.textContent = photo.name;
+    const thumb = document.createElement('img');
+    thumb.src = thumbUrl(photo);
+    thumb.alt = photo.name;  // part of the box's name, beside its time and triage
+    thumb.loading = 'lazy';
+    const time = document.createElement('span');
+    time.textContent = photo.captured_at ? clockTime(photo.captured_at) : 'no time';
     const triage = document.createElement('span');
     triage.className = 'triage quiet';
     triage.textContent = 'not triaged';
-    label.append(input, name, triage);
+    label.append(input, thumb, time, triage);
     list.append(label);
   });
   if (group) loadAstroTriage(group.id);
@@ -2421,7 +2428,9 @@ async function loadAstroTriage(groupId) {
   }
   const lights = new Map(state.astro.triage.lights.map(light => [light.photo_id, light]));
   Array.from(document.querySelector('#astro-lights').children).forEach(label => {
-    label.children[2].textContent = triageText(lights.get(Number(label.children[0].dataset.id)));
+    const light = lights.get(Number(label.children[0].dataset.id));
+    label.children[3].textContent = triageText(light);  // says "flagged" in words; the outline only repeats it
+    label.dataset.flagged = String(Boolean(light?.flagged));
   });
   updateWorkflow();
 }
@@ -2437,7 +2446,7 @@ function astroLights() {
 }
 
 const excludeConfirm = document.querySelector('#exclude-confirm');
-const lightsText = count => `${count} light${count === 1 ? '' : 's'}`;
+function lightsText(count) { return `${count} light${count === 1 ? '' : 's'}`; }
 document.querySelector('#triage-astro').addEventListener('click', () => {
   if (state.selectedGroupId !== null) return startTagJob(`/api/groups/${state.selectedGroupId}/triage`, {});
 });
@@ -2445,7 +2454,7 @@ document.querySelector('#exclude-flagged').addEventListener('click', () => {
   const ids = flaggedLights().map(input => String(input.dataset.id));
   if (!ids.length) return;
   excludeConfirm.dataset.ids = ids.join(',');  // the lights flagged at open time, not a count
-  document.querySelector('#exclude-confirm-text').textContent = `Uncheck ${ids.length} flagged light${ids.length === 1 ? '' : 's'}? Flagged means cloud, not sky, trailing, or a cloud band. Nothing is stacked until you prepare and run.`;
+  document.querySelector('#exclude-confirm-text').textContent = `Uncheck ${ids.length} flagged light${ids.length === 1 ? '' : 's'}? Flagged means cloud, not sky, trailing, or a cloud band. Nothing is stacked until you press Stack.`;
   if (excludeConfirm.showModal) excludeConfirm.showModal();
   else excludeConfirm.hidden = false;
 });
@@ -2458,6 +2467,76 @@ document.querySelector('#exclude-confirm-yes').addEventListener('click', () => {
   updateWorkflow();
   announce(`${lightsText(unchecked.length)} excluded`);
 });
+
+// HH:MM:SS on a 24-hour clock: a night's sequence reads in order, and a tile has no room for "pm".
+function clockTime(iso) {
+  return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+}
+
+function sizeText(bytes) {
+  return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
+}
+
+// A sequence with no stack leaves the result column empty; a queued or running job is never cleared.
+function clearAstroJob() {
+  state.astro.job = null;
+  document.querySelector('#astro-stack').hidden = true;
+  document.querySelector('#astro-debrief').hidden = true;
+  for (const selector of ['#astro-summary', '#astro-status', '#astro-log', '#astro-tiff-size']) {
+    const node = document.querySelector(selector);
+    if (node.textContent) node.textContent = '';  // the status is a live region: no empty rewrites
+  }
+  document.querySelector('#astro-warnings').replaceChildren();
+  document.querySelector('#astro-paths').replaceChildren();
+  document.querySelector('#astro-progress').value = 0;
+  updateWorkflow();
+}
+
+function astroSequence() {
+  return state.astro.sequences.find(item => item.group_id === state.selectedGroupId) || null;
+}
+
+function sequenceSpan(item) {
+  if (!item.started_at) return 'no capture time';
+  return `${clockTime(item.started_at)} – ${clockTime(item.ended_at || item.started_at)}`;
+}
+
+function exposureText(seconds) {
+  if (seconds == null) return null;
+  return seconds >= 1 ? `${Number(seconds.toFixed(1))} s` : `1/${Math.round(1 / seconds)} s`;
+}
+
+// The list ignores Review's filters; the burst selected on arrival is in it even when it does not look like astro.
+async function loadAstroSequences() {
+  const groupId = state.selectedGroupId;
+  let body;
+  try {
+    body = await request(`/api/astro/sequences${groupId === null ? '' : `?group_id=${groupId}`}`);
+  } catch (error) {
+    return announce(error.message);
+  }
+  state.astro.sequences = body.sequences;
+  const select = document.querySelector('#astro-sequence');
+  const blank = document.createElement('option');
+  blank.value = '';
+  blank.textContent = 'Choose a sequence';
+  select.replaceChildren(blank, ...body.sequences.map(item => {
+    const option = document.createElement('option');
+    option.value = String(item.group_id);
+    const day = item.started_at ? `${new Date(item.started_at).toLocaleDateString([], { day: 'numeric', month: 'short' })} · ` : '';
+    option.textContent = `${day}${sequenceSpan(item)} · ${lightsText(item.light_count)}${item.job_id ? ' · stacked' : ''}`;
+    return option;
+  }));
+  if (groupId === state.selectedGroupId && groupId !== state.astro.shownGroupId) await showSequenceJob(astroSequence());
+  updateWorkflow();
+}
+
+async function showSequenceJob(sequence) {
+  state.astro.shownGroupId = sequence?.group_id ?? null;
+  if (JOB_ACTIVE.includes(state.astro.job?.status)) return;  // the tab stays on a stack that is running
+  if (sequence?.job_id) setAstroJob(await request(`/api/astro/jobs/${sequence.job_id}`));
+  else clearAstroJob();
+}
 
 function astroPath(name) {
   return `${state.status?.astro_output_dir || '<library>/outputs/astro'}/${state.astro.job.job_id}/${name}`;
@@ -2481,8 +2560,9 @@ function setAstroJob(job) {
     warnings.append(item);
   });
   document.querySelector('#astro-log').textContent = job.log_tail.join('\n');
-  const stack = document.querySelector('#astro-stack');  // the finished stack beside its debrief
+  const stack = document.querySelector('#astro-stack');  // the finished stack above its debrief
   stack.hidden = !(job.status === 'succeeded' && job.result?.preview);
+  document.querySelector('#astro-tiff-size').textContent = job.result ? (job.result.tiff_bytes == null ? 'TIFF removed' : `TIFF ${sizeText(job.result.tiff_bytes)}`) : '';
   if (!stack.hidden) {
     const url = `/astro/${job.job_id}/preview`;
     const image = document.querySelector('#astro-stack-image');
@@ -2496,7 +2576,7 @@ function setAstroJob(job) {
   const paths = document.querySelector('#astro-paths');
   paths.replaceChildren();
   const files = [['Manifest', 'manifest.json'], ['Siril log', 'siril.log']];
-  if (job.result) files.push(['Result (16-bit TIFF)', job.result.name]);
+  if (job.result?.name) files.push(['Result (16-bit TIFF)', job.result.name]);
   if (job.result?.preview) files.push(['Preview (auto-stretched JPEG)', job.result.preview]);
   for (const [label, name] of files) {
     const caption = document.createElement('p');
@@ -2507,12 +2587,12 @@ function setAstroJob(job) {
     paths.append(caption, value);
   }
   const text = {
-    queued: 'Stack prepared and queued. Review the warnings, then choose Run stack. Cancel this stack to change the selection.',
+    queued: 'Stack queued; Siril starts in a moment. Cancel stack stops it.',
     running: `Stacking… about ${Math.floor(percent / 10) * 10}% complete. Cancel stack stops only this job's Siril process.`,
     succeeded: 'Stack finished. The 16-bit TIFF is linear, so it opens almost black: stretch it in darktable or Siril. The preview JPEG shows it auto-stretched. Both carry the first light\'s camera metadata.',
     failed: `Stack failed: ${job.error || 'unknown error'}. The manifest and Siril log remain in the job folder for review.`,
     cancelled: 'Stack cancelled. No result was recorded; the manifest and log remain in the job folder.',
-    interrupted: 'Stack was interrupted by a Lumen restart. Prepare a new stack; the manifest and log remain for review.',
+    interrupted: 'Stack was interrupted by a Lumen restart. Press Stack again; the manifest and log remain for review.',
   }[job.status] || `Stack status: ${job.status}.`;
   if (status.textContent !== text) status.textContent = text;  // polite live region: no identical rewrites each poll
   if (job.status !== previous) announce(ASTRO_WORDS[job.status] || `Stack ${job.status}.`);
@@ -2560,6 +2640,8 @@ async function loadAstroDebrief() {
     document.querySelector('#astro-next-settings').textContent = debrief.next_time.settings;
     fillList('#astro-next-reasons', debrief.next_time.reasons);
     fillList('#astro-review-notes', debrief.review?.notes || []);
+    const tries = debrief.try_now.length;
+    document.querySelector('#astro-debrief-summary').textContent = `Debrief · ${job.lights} of ${job.lights + job.excluded_lights} stacked · ${tries} thing${tries === 1 ? '' : 's'} to try`;
     aiTaskLine(`astro:${job.job_id}`, document.querySelector('#astro-review-task'));
     section.hidden = false;
   } catch {
@@ -2604,16 +2686,63 @@ async function astroAction(label, action) {
   }
 }
 
-document.querySelector('#prepare-astro').addEventListener('click', () => astroAction('Prepare stack', async () => {
+// Pressing Stack is the photographer's choice: it prepares (confirmed) and runs at once. A refused prepare queues nothing;
+// its warnings (no flats, trailing lights, no white balance) are advice listed under the button, never a stop.
+document.querySelector('#stack-astro').addEventListener('click', () => astroAction('Stack', async () => {
   const { excluded } = astroLights();
   const recipe = document.querySelector('input[name="astro-recipe"]:checked').value;
   const white_balance = document.querySelector('#astro-white-balance').checked;
   const foreground = document.querySelector('#astro-foreground').checked;
-  setAstroJob(await post('/api/astro/jobs', { group_id: state.selectedGroupId, confirmed: true, excluded_photo_ids: excluded, recipe, white_balance, foreground, brightness: astroBrightness.value, ...state.astro.folders }));
+  const job = await post('/api/astro/jobs', { group_id: state.selectedGroupId, confirmed: true, excluded_photo_ids: excluded, recipe, white_balance, foreground, brightness: astroBrightness.value, ...state.astro.folders });
+  state.astro.shownGroupId = state.selectedGroupId;
+  setAstroJob(job);
+  watchJob(await post(`/api/astro/jobs/${job.job_id}/run`));  // queued until the worker flips the row; polling starts now
 }));
-document.querySelector('#run-astro').addEventListener('click', () => astroAction('Run stack', async () => {
-  watchJob(await post(`/api/astro/jobs/${state.astro.job.job_id}/run`));  // queued until the worker flips the row; polling starts now
-}));
+const sequenceSelect = document.querySelector('#astro-sequence');
+sequenceSelect.addEventListener('change', () => {
+  const id = Number(sequenceSelect.value);  // read before astroAction's redraw puts the shown sequence back
+  return id ? astroAction('Choose sequence', () => chooseSequence(id)) : undefined;
+});
+async function chooseSequence(id) {
+  const group = state.groups.find(item => item.id === id);
+  if (!group) throw new Error("Review's filters hide this burst; clear them in Review to stack it");
+  await selectGroup(group);
+  await showSequenceJob(astroSequence());
+}
+for (const side of ['previous', 'next']) {
+  const button = document.querySelector(`#astro-add-${side}`);
+  button.addEventListener('click', () => astroAction(`Add the ${side} burst`, async () => {
+    const neighbour = astroSequence()?.[side];
+    if (!neighbour) return;
+    const result = await post('/api/groups/merge', { group_ids: [state.selectedGroupId, neighbour.group_id] });
+    state.selectedId = null;
+    state.selectedGroupId = result.group_id;
+    await load();
+    const first = state.groups.find(group => group.id === result.group_id)?.photos[0];
+    if (first) await inspect(first);
+    await loadAstroSequences();
+    announce(`${lightsText(neighbour.light_count)} added to the sequence`);
+  }));
+}
+const tiffConfirm = document.querySelector('#astro-tiff-confirm');
+document.querySelector('#remove-astro-tiff').addEventListener('click', () => {
+  const bytes = state.astro.job?.result?.tiff_bytes;
+  if (bytes == null) return;
+  tiffConfirm.dataset.job = String(state.astro.job.job_id);  // the job asked about, whatever the column shows by Yes
+  document.querySelector('#astro-tiff-confirm-text').textContent = `Remove the ${sizeText(bytes)} TIFF? Changing this stack's brightness will then need a new stack.`;
+  if (tiffConfirm.showModal) tiffConfirm.showModal();
+  else tiffConfirm.hidden = false;
+});
+document.querySelector('#astro-tiff-confirm-yes').addEventListener('click', () => {
+  if (tiffConfirm.close) tiffConfirm.close();
+  else tiffConfirm.hidden = true;
+  const jobId = tiffConfirm.dataset.job;
+  return astroAction('Remove TIFF', async () => {
+    await post(`/api/astro/jobs/${jobId}/remove-tiff`);
+    if (String(state.astro.job?.job_id) === jobId) setAstroJob(await request(`/api/astro/jobs/${jobId}`));
+    announce('TIFF removed');
+  });
+});
 document.querySelector('#cancel-astro').addEventListener('click', () => astroAction('Cancel stack', async () => {
   watchJob(await post(`/api/astro/jobs/${state.astro.job.job_id}/cancel`));
 }));
@@ -2642,7 +2771,6 @@ document.querySelector('#reveal-astro').addEventListener('click', () => astroAct
   const result = await post(`/api/astro/jobs/${state.astro.job.job_id}/reveal`);
   document.querySelector('#astro-status').textContent = `Shown in Finder: ${result.path}`;
 }));
-document.querySelector('#astro-confirm').addEventListener('change', updateWorkflow);
 for (const kind of ['darks', 'flats', 'biases']) {
   const show = () => { document.querySelector(`#astro-${kind}-path`).textContent = state.astro.folders[kind] || 'None'; updateWorkflow(); };
   document.querySelector(`#browse-astro-${kind}`).addEventListener('click', () => astroAction(`Choose ${kind} folder`, async () => {
@@ -2731,14 +2859,28 @@ function updateWorkflow() {
   const activeJob = JOB_ACTIVE.includes(job?.status);
   document.querySelector('#astro-group-count').textContent = group ? `Burst ${groupIndex + 1} · ${frameCount(group.photos.length)}` : 'No batch selected';
   document.querySelector('#astro-availability').textContent = siril ? 'Siril is ready. One stack runs at a time; everything is written below the library outputs folder.' : 'siril-cli is unavailable. Install Siril or add it to PATH, restart Lumen, then reload this page.';
-  document.querySelector('#prepare-astro').disabled = state.busy || !siril || !group || !document.querySelector('#astro-confirm').checked || astroLights().included < 2 || activeJob;
-  document.querySelector('#run-astro').disabled = state.busy || job?.status !== 'queued';
+  const included = astroLights().included;
+  const stackButton = document.querySelector('#stack-astro');
+  stackButton.textContent = `Stack ${lightsText(included)}`;
+  stackButton.disabled = state.busy || !siril || !group || included < 2 || activeJob;
   document.querySelectorAll('#astro-lights input').forEach(input => { input.disabled = activeJob; });
+  const sequence = astroSequence();
+  sequenceSelect.value = sequence ? String(sequence.group_id) : '';
+  sequenceSelect.disabled = state.busy || activeJob;
+  document.querySelector('#astro-sequence-facts').textContent = sequence ? [lightsText(sequence.light_count), exposureText(sequence.exposure_seconds)].filter(Boolean).join(' · ') : '';
+  for (const side of ['previous', 'next']) {
+    const neighbour = sequence?.[side];
+    const button = document.querySelector(`#astro-add-${side}`);
+    button.hidden = !neighbour;
+    button.disabled = state.busy || activeJob;
+    if (neighbour) button.textContent = `Add the ${side} burst · ${frameCount(neighbour.light_count)} · ${sequenceSpan(neighbour)} · ${neighbour.same_settings ? 'same exposure' : 'exposure differs'}`;
+  }
+  const chosen = Object.entries(state.astro.folders).filter(([, path]) => path).map(([kind]) => kind);
+  document.querySelector('#astro-calibration-summary').textContent = chosen.length ? chosen.join(', ') : 'none';
   const flagged = flaggedLights().length;
   document.querySelector('#triage-astro').disabled = state.busy || !group || !roleReady('fast');
-  document.querySelector('#exclude-flagged').textContent = `Exclude flagged lights (${flagged})`;
+  document.querySelector('#exclude-flagged').textContent = `Leave out flagged (${flagged})`;
   document.querySelector('#exclude-flagged').disabled = activeJob || !flagged;
-  document.querySelector('#astro-confirm').disabled = activeJob;
   [...document.querySelectorAll('input[name="astro-recipe"]'), ...ASTRO_OPTIONS.map(([selector]) => document.querySelector(selector)), astroBrightness].forEach(input => { input.disabled = activeJob; });
   document.querySelector('#cancel-astro').disabled = state.acting || !activeJob;
   // One button: Cancel while the job runs, Clear (hides the strip) once it has ended.
@@ -2749,7 +2891,19 @@ function updateWorkflow() {
   jobButton.className = jobActive ? 'danger' : 'secondary';
   document.querySelector('#reveal-astro').disabled = state.busy || !job;
   document.querySelector('#open-astro').disabled = state.busy || job?.status !== 'succeeded' || !job.result?.preview;
-  jobBrightness.disabled = state.busy || job?.status !== 'succeeded' || !job.result?.preview;
+  const finished = job?.status === 'succeeded' && Boolean(job.result?.preview);
+  const tiffGone = finished && job.result.tiff_bytes == null;
+  jobBrightness.disabled = state.busy || !finished || tiffGone;
+  jobBrightness.title = tiffGone ? 'The TIFF was removed; stack again to change brightness.' : '';
+  document.querySelector('#astro-brightness-note').hidden = !tiffGone;
+  document.querySelector('#remove-astro-tiff').disabled = state.busy || !finished || tiffGone;
+  document.querySelector('#astro-result-actions').hidden = !finished;
+  const empty = document.querySelector('#astro-result-empty');
+  empty.hidden = Boolean(job);
+  empty.textContent = sequence ? 'No stack for this sequence yet. Tick its lights on the left and press Stack; the result shows here.' : 'Choose a sequence on the left; its newest stack shows here.';
+  document.querySelector('#astro-files').hidden = !job;
+  const pick = group?.photos.find(item => item.id === group.automatic_pick_id);
+  document.querySelector('#astro-pick-note').hidden = !(finished && pick?.is_stack && sequence?.job_id === job.job_id);
   document.querySelector('#review-astro').disabled = !roleReady('review') || job?.status !== 'succeeded' || !job.result?.preview || document.querySelector('#astro-debrief').hidden || aiRunning(`astro:${job.job_id}`);
   document.querySelector('#reveal-astro').textContent = job?.result ? 'Show result in Finder' : 'Show job folder in Finder';
   for (const kind of ['card', 'primary', 'mirror']) document.querySelector(`#browse-ingest-${kind}`).disabled = state.busy;
@@ -3989,6 +4143,7 @@ selectSettingsSection.restore();
 request('/api/settings').then(body => { fillSettings(body); if (state.status) syncRoleModels(state.status); }).catch(() => {});  // the rail's engine switch; Settings itself reports a failure when opened
 // ---- end Settings ------------------------------------------------------------------------------------------------
 
+try { if (localStorage.getItem('lumen-rail-hidden') === '1') showRail(false); } catch { /* per-visit only */ }  // before a remembered Astro tab holds it
 const selectTab = wireTablist('.tab-row', 'lumen-tab', tab => {
   collapsePanel(false);  // choosing a tab always shows its panel
   const main = document.querySelector('#main-content');
@@ -4001,6 +4156,15 @@ const selectTab = wireTablist('.tab-row', 'lumen-tab', tab => {
   if (tab.id === 'clear-tab') loadCleared();
   if (tab.id === 'map-tab') loadMap().finally(() => main.scrollTo({ top: 0, behavior: 'auto' }));
   if (tab.id === 'settings-tab') loadSettings();
+  // Astro has the width: the rail folds to its strip on entry and comes back as it was on leaving.
+  if (tab.id === 'astro-tab' && state.astro.rail === null) {
+    state.astro.rail = document.querySelector('.workspace').dataset.rail !== 'hidden';
+    showRail(false, false);
+  } else if (tab.id !== 'astro-tab' && state.astro.rail !== null) {
+    showRail(state.astro.rail, false);
+    state.astro.rail = null;
+  }
+  if (tab.id === 'astro-tab') loadAstroSequences();
 }, () => togglePanel());  // clicking the open tab again folds the panel away, and back
 
 function collapsePanel(collapsed) {
@@ -4118,9 +4282,11 @@ document.querySelector('#filter-text').addEventListener('input', () => {
   }, 300);
 });
 // The batch rail folds to a narrow strip to give the sheet its width; the choice is remembered per browser.
-function showRail(shown) {
+// remember false: Astro hides and restores the rail without changing the photographer's saved choice.
+function showRail(shown, remember = true) {
   document.querySelector('.workspace').dataset.rail = shown ? 'shown' : 'hidden';
   for (const id of ['#rail-toggle', '#rail-show-models', '#rail-show-batches']) document.querySelector(id).setAttribute('aria-expanded', String(shown));
+  if (!remember) return;
   try {
     if (shown) localStorage.removeItem('lumen-rail-hidden');
     else localStorage.setItem('lumen-rail-hidden', '1');
@@ -4128,19 +4294,18 @@ function showRail(shown) {
 }
 document.querySelector('#rail-toggle').addEventListener('click', () => {
   const shown = document.querySelector('.workspace').dataset.rail === 'hidden';
-  showRail(shown);
+  showRail(shown, state.astro.rail === null);
   announce(shown ? 'Batch list shown.' : 'Batch list hidden; the contact sheet has the width.');
 });
 // The strip's buttons reopen the rail where the photographer was heading.
 document.querySelector('#rail-show-models').addEventListener('click', () => {
-  showRail(true);
+  showRail(true, state.astro.rail === null);
   document.querySelector('#review-model').focus();
 });
 document.querySelector('#rail-show-batches').addEventListener('click', () => {
-  showRail(true);
+  showRail(true, state.astro.rail === null);
   (document.querySelectorAll('.batch-button')[0] ?? document.querySelector('#batch-list')).focus();
 });
-try { if (localStorage.getItem('lumen-rail-hidden') === '1') showRail(false); } catch { /* per-visit only */ }
 // Advisory: the fast model adds vocabulary keywords to the search as OR terms; the photographer can edit or clear them.
 function updateExpandSearch() {
   const blank = !document.querySelector('#filter-text').value.trim();

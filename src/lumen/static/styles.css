@@ -104,6 +104,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .rail-strip { display: flex; flex-direction: column; align-items: center; gap: .5rem; padding: .75rem 0; }
 .rail-strip button { writing-mode: vertical-rl; min-height: 0; padding: .6rem .2rem; font-size: .8rem; }
 .rail-strip button[hidden] { display: none; }
+#rail-show-batches { color: var(--black); background: var(--amber); border-color: var(--amber); }  /* the way back to the rail Astro folds away */
 #back-to-top { position: sticky; bottom: 1rem; display: block; margin: 1rem 1.25rem 1rem auto; box-shadow: 0 2px 8px rgba(0, 0, 0, .5); }
 #back-to-top:not([data-show="true"]) { visibility: hidden; }  /* only once the sheet has scrolled */
 .batch-rail, main { min-height: 0; overflow-y: auto; }
@@ -131,7 +132,6 @@ main { min-width: 0; overflow-anchor: none; }  /* a panel that grows above the s
 .burst-selected { color: var(--amber); font-weight: 700; }
 .burst-selected:empty { display: none; }
 .astro-cue { color: var(--cyan); border: 1px solid var(--cyan); border-radius: 999px; padding: .1rem .5rem; font-size: .85rem; }
-#astro-lights .triage { margin-left: .5rem; }
 .burst-header .toggle { margin-left: auto; }
 /* B: suggestions under the burst, each row thumbnails, the burst, and Move here. */
 .belongs-with { margin-top: .75rem; padding: .75rem; border: 1px solid var(--cyan); border-radius: 6px; }
@@ -428,18 +428,50 @@ kbd { display: inline-block; min-width: 1.6rem; padding: 0 .35rem; border: 1px s
 .meter i { display: block; height: 100%; background: var(--cyan); }
 .actions { display: grid; gap: .6rem; margin-top: 1.25rem; }
 
-/* One grid for all three rows, so the paths and buttons line up; the setup column stops at reading width. */
-.astro-setup { max-width: 52rem; }
-#astro-lights { display: grid; gap: 0; }
+/* Layout A: choosing and stacking in a narrow column on the left, the stack as large as the rest allows. */
+.astro-layout { display: grid; grid-template-columns: 25rem minmax(0, 1fr); gap: 1.5rem; align-items: start; }
+.astro-setup { display: grid; gap: 1rem; min-width: 0; }
+.astro-box { min-width: 0; padding: .75rem 1rem; border: 1px solid var(--line); border-radius: 8px; background: var(--charcoal); }
+.astro-box h3 { margin: 0 0 .5rem; font-size: 1.05rem; }
+.astro-box fieldset { margin: .5rem 0; }
+.astro-field { display: grid; gap: .35rem; }
+.astro-field select { width: 100%; padding: 0 .5rem; font-size: .85rem; color: var(--paper); background: var(--graphite); color-scheme: dark; }
+#astro-sequence-facts { margin: .35rem 0 0; font-variant-numeric: tabular-nums; }
+#astro-lights-group > p { margin: 0 0 .5rem; font-size: .85rem; }
+/* Each light is its checkbox's label: thumbnail, box and time, then triage in words (the danger outline only repeats it). */
+#astro-lights { display: grid; grid-template-columns: repeat(auto-fill, minmax(5.25rem, 1fr)); gap: .5rem; max-height: 17rem; overflow-y: auto; padding: 2px; }
+#astro-lights label { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: .1rem .35rem; font-size: .8rem; font-variant-numeric: tabular-nums; cursor: pointer; }
+#astro-lights img { grid-column: 1 / -1; display: block; width: 100%; aspect-ratio: 3 / 2; object-fit: cover; border-radius: 4px; background: var(--graphite); }
+#astro-lights input, #astro-lights span:not(.triage) { grid-row: 2; }
+#astro-lights input { width: 1.1rem; height: 1.1rem; min-height: 0; margin: 0; accent-color: var(--amber); }
+#astro-lights .triage { grid-column: 1 / -1; font-size: .72rem; line-height: 1.25; }
+#astro-lights label:has(input:not(:checked)) :is(img, span) { opacity: .4; }
+#astro-lights label[data-flagged="true"] img { outline: 2px solid var(--danger); outline-offset: -2px; }
+#astro-lights label[data-flagged="true"] .triage { color: var(--danger); }
+#astro-lights label:has(input:focus-visible) img { outline: 3px solid var(--cyan); outline-offset: -3px; }
+.astro-add { display: block; width: 100%; margin: .5rem 0 0; text-align: left; font-weight: 400; }
+.astro-add[hidden] { display: none; }
+#astro-panel .scope-options { gap: .25rem 1rem; margin: .25rem 0 .5rem; }
 #astro-panel .scope-options label { flex-wrap: nowrap; }  /* the text wraps beside its box, never under it */
 #astro-panel .scope-options input { flex: none; }
-.calibration { display: grid; grid-template-columns: 7rem minmax(0, 16rem) auto auto; justify-content: start; align-items: center; gap: .5rem 1rem; }
+#astro-calibration summary, #astro-debrief summary, #astro-files summary { min-height: 44px; padding: .65rem 0; color: var(--cyan); cursor: pointer; font-weight: 700; }
+.calibration { display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: .35rem .5rem; }
 .calibration-row { display: contents; }
-.astro-result { display: grid; grid-template-columns: minmax(0, 52rem) minmax(16rem, 1fr); gap: 1.5rem; align-items: start; }
-.astro-result:not(:has(#astro-stack:not([hidden]))) { grid-template-columns: minmax(0, 52rem); }
-#astro-stack { position: sticky; top: calc(var(--main-top, 0px) + 1rem); margin: 0; }
-#astro-stack img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--graphite); }
-#astro-stack figcaption { margin-top: .5rem; font-size: .9rem; }
+.calibration-row > p { grid-column: 1 / -1; }
+.calibration-row > p:first-child { margin-top: .35rem; font-weight: 700; }
+#stack-astro { flex: 1 1 auto; }
+#astro-summary { margin: .25rem 0 0; font-size: .85rem; }
+#astro-summary:empty, #astro-status:empty { display: none; }
+.astro-result { min-width: 0; }
+#astro-result-empty { display: grid; place-items: center; aspect-ratio: 3 / 2; max-width: none; margin: 0; padding: 2rem; border: 1px dashed var(--line); border-radius: 8px; color: var(--muted); text-align: center; }
+#astro-result-empty[hidden] { display: none; }
+#astro-stack { margin: 0; }
+#astro-stack img { display: block; width: 100%; height: auto; max-height: 60vh; object-fit: contain; object-position: left top; border-radius: 8px; }  /* a short window letterboxes to the right, not with a frame */
+#astro-stack figcaption { margin-top: .5rem; font-size: .9rem; overflow-wrap: anywhere; }
+.astro-actions { align-items: center; }
+.astro-actions[hidden], #astro-files[hidden] { display: none; }
+.astro-tiff { display: inline-flex; align-items: center; gap: .6rem; margin-left: auto; font-variant-numeric: tabular-nums; }
+#astro-brightness-note, #astro-pick-note { margin: .25rem 0; }
 /* A label and its select drawn as one control, the height and outline of the secondary buttons beside it. */
 .joined-select { display: inline-flex; align-items: center; gap: .75rem; min-height: 44px; padding-left: 1rem; border: 1px solid var(--line); border-radius: 6px; font-weight: 700; }
 .joined-select select { min-height: 42px; padding: 0 .5rem; border: 0; border-left: 1px solid var(--line); border-radius: 0 5px 5px 0; color: var(--paper); background: var(--graphite); color-scheme: dark; font-weight: 400; }
@@ -476,7 +508,7 @@ kbd { display: inline-block; min-width: 1.6rem; padding: 0 .35rem; border: 1px s
 #map-card p { margin: .35rem 0; overflow-wrap: anywhere; }
 #show-on-map { margin-left: 1rem; }
 @media (max-width: 980px) { .map-layout { grid-template-columns: 1fr; } .map-side { max-height: none; overflow: visible; } }
-@media (max-width: 980px) { .astro-result, .astro-result:not(:has(#astro-stack:not([hidden]))) { grid-template-columns: minmax(0, 1fr); } #astro-stack { position: static; } }
+@media (max-width: 900px) { .astro-layout { grid-template-columns: minmax(0, 1fr); } }
 
 @media (max-width: 980px) {
   .workspace { grid-template-columns: 180px minmax(0, 1fr); }
@@ -500,8 +532,6 @@ kbd { display: inline-block; min-width: 1.6rem; padding: 0 .35rem; border: 1px s
   .burst-frames { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .contact-sheet > .burst-single { flex-basis: calc(50% - .5rem); max-width: none; }
   .compare-grid { grid-template-columns: 1fr; }
-  .calibration { grid-template-columns: minmax(0, 1fr) auto auto; }
-  .calibration-row > p:first-child { grid-column: 1 / -1; margin-top: .5rem; }
   .loupe-viewport { height: 40vh; }
   .tab-rail { flex-wrap: wrap; }
 }

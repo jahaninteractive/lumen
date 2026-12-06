@@ -2688,7 +2688,7 @@ let deferGroups = false;
 const pendingGroups = [];
 const pendingCritiques = [];
 const storedCritique = { group_id: 1, photo_id: 3, name: 'b2.jpg', rationale: 'Best timing.', confidence: 0.72, candidate_ids: [1, 2, 3] };
-let groups = scenario === 'default-tab' ? [] : scenario === 'belongs-with' ? [group(1, [1]), group(2, [2]), group(3, [3, 4])] : scenario === 'merge-keys' ? [group(1, [1]), group(2, [2]), group(3, [3])] : scenario === 'merge' || scenario === 'merge-batches' || scenario === 'rail-visibility' ? [group(1, [1]), group(2, [2])] : scenario.startsWith('astro') || scenario === 'critique' || scenario === 'advice-status' || scenario === 'loupe-strip' ? [group(1, [1, 2, 3])] : [group(1, [1, 2])];
+let groups = scenario === 'default-tab' ? [] : scenario === 'belongs-with' ? [group(1, [1]), group(2, [2]), group(3, [3, 4])] : scenario === 'merge-keys' ? [group(1, [1]), group(2, [2]), group(3, [3])] : scenario === 'merge' || scenario === 'merge-batches' || scenario === 'rail-visibility' ? [group(1, [1]), group(2, [2])] : scenario === 'astro-sequence' ? [group(1, [1, 2, 3]), group(2, [4, 5])] : scenario.startsWith('astro') || scenario === 'critique' || scenario === 'advice-status' || scenario === 'loupe-strip' ? [group(1, [1, 2, 3])] : [group(1, [1, 2])];
 if (scenario === 'astro-triage') groups[0].astro_cue = true;
 if (scenario === 'export-watermark') Object.assign(stored, { 'lumen-watermark': '\u00a9 N. David', 'lumen-export-preset': 'web' });  // remembered from an earlier visit
 if (scenario === 'export-bad-preset') stored['lumen-export-preset'] = 'huge';
@@ -2706,6 +2706,14 @@ const debriefGets = [];
 const reviewPosts = [];
 const cataloguePosts = [];
 const brightnessPosts = [];
+const sequenceGets = [];
+const tiffPosts = [];
+let tiffRemoved = false;
+const sequence = (id, extra = {}) => ({ group_id: id, started_at: '2026-12-03T21:04:00', ended_at: '2026-12-03T21:09:30', light_count: groups.find(item => item.id === id)?.photos.length ?? 0, exposure_seconds: 5, iso: null, aperture: null, focal_length: null, job_id: null, previous: null, next: null, ...extra });
+const sequencesPayload = () => scenario !== 'astro-sequence' ? [sequence(1)]
+  : groups.length === 1 ? [sequence(1, { job_id: 7 })]
+  : [sequence(2, { started_at: '2026-12-03T21:11:00', ended_at: '2026-12-03T21:13:00', previous: { group_id: 1, light_count: 3, started_at: '2026-12-03T21:04:00', ended_at: '2026-12-03T21:09:30', same_settings: true } }),
+     sequence(1, { job_id: 7, next: { group_id: 2, light_count: 2, started_at: '2026-12-03T21:11:00', ended_at: '2026-12-03T21:13:00', same_settings: true } })];
 let polls = 0;
 let cancels = 0;
 let runs = 0;
@@ -2971,7 +2979,7 @@ async function fetch(url, options = {}) {
     payload = developPolls < 2 ? developJob('running', 0.5, { processed: 1, total: 2 })
       : developJob('succeeded', 1, { processed: 2, total: 2, result: { applied: 2, skipped_non_raw: 0, skipped_offline: 1, failed: 0 } });
   }
-  else if (/^\/api\/photos\/[123]$/.test(url) && photoDetailRequests.push(url)) payload = { metrics: { sharpness: 0.8, exposure: 0.8, eye_quality: null },
+  else if (/^\/api\/photos\/[1-5]$/.test(url) && photoDetailRequests.push(url)) payload = { metrics: { sharpness: 0.8, exposure: 0.8, eye_quality: null },
     develop: scenario === 'develop' && url.endsWith('/1') ? { exposure_ev: 0.5 } : scenario === 'develop-straighten' && url.endsWith('/1') ? { exposure_ev: 0.5, straighten_deg: 2 } : null,
     advice: scenario === 'advice-status' && url.endsWith('/1') ? { settings: { exposure_ev: 0.5 }, rationale: 'lift' } : null,
     straighten_auto: scenario === 'develop-straighten' && url.endsWith('/1') ? 1.4 : null,
@@ -3008,8 +3016,8 @@ async function fetch(url, options = {}) {
   else if (url === '/api/groups/merge') {
     assert.equal(options.method, 'POST');
     mergePosts.push(JSON.parse(options.body));
-    groups = [group(1, [1, 2])];
-    payload = { group_id: 1, merged_group_ids: [2], photo_count: 2, automatic_pick_id: 1 };
+    groups = scenario === 'astro-sequence' ? [group(1, [1, 2, 3, 4, 5])] : [group(1, [1, 2])];
+    payload = { group_id: 1, merged_group_ids: [2], photo_count: groups[0].photos.length, automatic_pick_id: 1 };
   }
   else if (/^\/api\/groups\/\d+\/remove$/.test(url)) {
     assert.equal(options.method, 'POST');
@@ -3048,17 +3056,19 @@ async function fetch(url, options = {}) {
   else if (url === '/api/burst-gap') { assert.equal(options.method, 'POST'); gapPosts.push(JSON.parse(options.body)); payload = { burst_gap_seconds: gapPosts.at(-1).seconds, groups: 1 }; }
   else if (url === '/api/astro/jobs') { assert.equal(options.method, 'POST'); astroPosts.push(JSON.parse(options.body)); payload = jobPayload('queued', 0, { recipe: astroPosts.at(-1).recipe, white_balance: astroPosts.at(-1).white_balance, foreground: astroPosts.at(-1).foreground, brightness: astroPosts.at(-1).brightness }); }
   else if (url === '/api/astro/jobs/7/brightness') { assert.equal(options.method, 'POST'); brightnessPosts.push(JSON.parse(options.body)); payload = { brightness: brightnessPosts.at(-1).brightness, photo_id: 2 }; }
-  else if (url === '/api/astro/jobs/7/run') { assert.deepEqual(JSON.parse(options.body), {}); runs += 1; payload = jobPayload('queued', 0); }
+  else if (url === '/api/astro/jobs/7/run') { assert.deepEqual(JSON.parse(options.body), {}); runs += 1; const { recipe, white_balance, foreground, brightness } = astroPosts.at(-1) || {}; payload = jobPayload('queued', 0, { recipe, white_balance, foreground, brightness }); }
   else if (url === '/api/astro/jobs/7/cancel') { assert.deepEqual(JSON.parse(options.body), {}); cancels += 1; payload = jobPayload('cancelled', 0.5); }
   else if (url.startsWith('/api/astro/jobs/7/debrief?place=')) { const place = url.split('=')[1]; debriefGets.push(place); payload = { place, happened: ['Frame 1 (a.ARW) trailed: ' + place + '.'], try_now: ['Exclude frame 1 and prepare again.'], next_time: { settings: place === 'ship' ? '1 s · f/2 · ISO 12800 · 40 lights' : '5 s · f/4 · ISO 6400 · 25 lights', reasons: ['Reason for ' + place + '.'] }, review: null }; }
   else if (url === '/api/astro/jobs/7/review') { assert.equal(options.method, 'POST'); reviewPosts.push(JSON.parse(options.body)); payload = { notes: ['Thin cloud low on the left.', 'The horizon tilts.'] }; }
   else if (url === '/api/astro/jobs/7/catalogue') { assert.equal(options.method, 'POST'); cataloguePosts.push(JSON.parse(options.body)); payload = { photo_id: 2 }; }
+  else if (url.startsWith('/api/astro/sequences')) { assert.equal(options.method, undefined); sequenceGets.push(url); payload = { sequences: sequencesPayload() }; }
+  else if (url === '/api/astro/jobs/7/remove-tiff') { assert.equal(options.method, 'POST'); tiffPosts.push(JSON.parse(options.body)); payload = { job_id: 7, removed_bytes: tiffRemoved ? 0 : 212000000 }; tiffRemoved = true; }
   else if (url === '/api/astro/jobs/7/reveal') { assert.deepEqual(JSON.parse(options.body), {}); payload = { path: '/managed/outputs/astro/7' }; }
   else if (url === '/api/astro/jobs/7' || url === '/api/jobs/7') {
     polls += 1;
-    if ((polls < 3 && scenario !== 'astro-resume-done') || scenario === 'astro-cancel') payload = jobPayload('running', polls === 1 ? 0.1 : 0.12);
+    if ((polls < 3 && !['astro-resume-done', 'astro-sequence'].includes(scenario)) || scenario === 'astro-cancel') payload = jobPayload('running', polls === 1 ? 0.1 : 0.12);
     else if (scenario === 'astro-fail') payload = jobPayload('failed', 0.5, { error: 'Siril exited with exit code 3' });
-    else payload = jobPayload('succeeded', 1, { result: { artifact_id: 1, name: 'result.tif', preview: 'preview.jpg' }, brightness: brightnessPosts.at(-1)?.brightness ?? null });
+    else payload = jobPayload('succeeded', 1, { result: { artifact_id: 1, name: tiffRemoved ? null : 'result.tif', preview: 'preview.jpg', tiff_bytes: tiffRemoved ? null : 212000000 }, brightness: brightnessPosts.at(-1)?.brightness ?? null });
   } else throw new Error('Unexpected request: ' + url);
   if (deferGroups && url.startsWith('/api/groups')) { const reply = { ok, json: async () => payload }; return new Promise(resolve => pendingGroups.push(() => resolve(reply))); }
   return { ok, status, json: async () => payload };
@@ -5248,9 +5258,10 @@ const regression = `
     assert.equal(element('#add-tab').getAttribute('aria-selected'), 'true', 'selecting an astro-looking burst keeps the tab');
     assert.deepEqual(triageRequests, ['/api/groups/1/triage']);
     const lights = document.querySelectorAll('#astro-lights input');
-    const triageTexts = element('#astro-lights').children.map(label => label.children[2].textContent);
+    const triageTexts = element('#astro-lights').children.map(label => label.children[3].textContent);
+    assert.deepEqual(element('#astro-lights').children.map(label => [label.children[1].tagName, label.children[1].src, label.dataset.flagged]), [['IMG', '/thumb/1', 'false'], ['IMG', '/thumb/2', 'true'], ['IMG', '/thumb/3', 'false']], 'a thumbnail beside each box; flagged also as text below');
     assert.deepEqual(triageTexts, ['night sky 91%', 'cloud 91% · cloud band · flagged', 'night sky 91%']);
-    assert.equal(element('#exclude-flagged').textContent, 'Exclude flagged lights (1)');
+    assert.equal(element('#exclude-flagged').textContent, 'Leave out flagged (1)');
     assert.equal(element('#exclude-flagged').disabled, false);
     assert.equal(element('#triage-astro').disabled, false, 'fast model ready');
     element('#exclude-flagged').listeners.click();
@@ -5264,7 +5275,7 @@ const regression = `
     assert.deepEqual(lights.map(input => input.checked), [true, false, true]);
     assert.deepEqual(astroLights().excluded, [2]);
     assert.equal(element('#announcer').textContent, '1 light excluded');
-    assert.equal(element('#exclude-flagged').textContent, 'Exclude flagged lights (0)');
+    assert.equal(element('#exclude-flagged').textContent, 'Leave out flagged (0)');
     assert.equal(element('#add-tab').getAttribute('aria-selected'), 'true');
     return;
   }
@@ -5306,23 +5317,108 @@ const regression = `
     assert.equal(state.astro.job.status, 'succeeded');
     return;
   }
+  if (scenario === 'astro-rail') {
+    await load();
+    const workspace = element('.workspace');
+    assert.notEqual(workspace.dataset.rail, 'hidden');
+    element('#astro-tab').listeners.click();
+    assert.equal(workspace.dataset.rail, 'hidden', 'Astro hides the rail');
+    assert.equal(element('#rail-show-batches').getAttribute('aria-expanded'), 'false');
+    assert.equal(stored['lumen-rail-hidden'], undefined, 'the saved choice is untouched');
+    state.astro.job = jobPayload('running', 0.1);
+    element('#rail-show-batches').listeners.click();
+    assert.equal(workspace.dataset.rail, 'shown', 'the amber Batches button reopens it on Astro');
+    assert.equal(stored['lumen-rail-hidden'], undefined);
+    element('#review-tab').listeners.click();
+    assert.equal(workspace.dataset.rail, 'shown', 'leaving Astro puts the rail back as it was');
+    assert.equal(stored['lumen-rail-hidden'], undefined);
+    element('#astro-tab').listeners.click();
+    element('#rail-show-batches').listeners.click();
+    element('#rail-toggle').listeners.click();
+    assert.equal(stored['lumen-rail-hidden'], undefined, 'hiding it by hand on Astro is not remembered either');
+    element('#review-tab').listeners.click();
+    assert.equal(workspace.dataset.rail, 'shown');
+    element('#rail-toggle').listeners.click();
+    assert.equal(stored['lumen-rail-hidden'], '1', 'outside Astro the toggle is remembered as before');
+    element('#astro-tab').listeners.click();
+    element('#rail-show-batches').listeners.click();
+    element('#review-tab').listeners.click();
+    assert.equal(workspace.dataset.rail, 'hidden', 'a rail hidden before Astro stays hidden after');
+    assert.equal(stored['lumen-rail-hidden'], '1');
+    return;
+  }
+  if (scenario === 'astro-sequence') {
+    await load();
+    await inspect(state.groups[0].photos[0]);
+    element('#astro-tab').listeners.click();
+    for (let i = 0; i < 3; i++) await new Promise(setImmediate);
+    const select = element('#astro-sequence');
+    assert.deepEqual(select.children.map(option => option.value), ['', '2', '1']);
+    assert.equal(select.value, '1');
+    assert.ok(select.children[2].textContent.endsWith(' · 3 lights · stacked'), select.children[2].textContent);
+    assert.equal(element('#astro-sequence-facts').textContent, '3 lights · 5 s');
+    assert.equal(element('#astro-add-previous').hidden, true);
+    const next = element('#astro-add-next');
+    assert.equal(next.hidden, false);
+    assert.match(next.textContent, /^Add the next burst · 2 frames · .+ – .+ · same exposure$/);
+    assert.equal(state.astro.job?.job_id, 7, "the sequence's stack fills the result column");
+    assert.equal(element('#astro-stack').hidden, false);
+    assert.equal(element('#astro-tiff-size').textContent, 'TIFF 212 MB');
+    assert.equal(element('#astro-job-brightness').disabled, false);
+    element('#remove-astro-tiff').listeners.click();
+    assert.equal(element('#astro-tiff-confirm').hidden, false);
+    assert.equal(element('#astro-tiff-confirm-text').textContent, "Remove the 212 MB TIFF? Changing this stack's brightness will then need a new stack.");
+    assert.deepEqual(tiffPosts, [], 'asking removes nothing');
+    await element('#astro-tiff-confirm-yes').listeners.click();
+    assert.deepEqual(tiffPosts, [{}]);
+    assert.equal(element('#astro-tiff-size').textContent, 'TIFF removed');
+    assert.equal(element('#remove-astro-tiff').disabled, true);
+    const brightness = element('#astro-job-brightness');
+    assert.equal(brightness.disabled, true);
+    assert.equal(brightness.title, 'The TIFF was removed; stack again to change brightness.');
+    assert.equal(element('#astro-brightness-note').hidden, false);
+    assert.equal(element('#announcer').textContent, 'TIFF removed');
+    select.value = '2';
+    await select.listeners.change();
+    assert.equal(state.selectedGroupId, 2, 'choosing a sequence selects its burst');
+    assert.equal(element('#stack-astro').textContent, 'Stack 2 lights');
+    assert.equal(state.astro.job, null, 'a sequence with no stack empties the result column');
+    assert.equal(element('#astro-stack').hidden, true);
+    assert.equal(element('#astro-add-next').hidden, true);
+    assert.match(element('#astro-add-previous').textContent, /^Add the previous burst · 3 frames · /);
+    select.value = '1';
+    await select.listeners.change();
+    assert.equal(state.astro.job?.job_id, 7);
+    await next.listeners.click();
+    assert.deepEqual(mergePosts, [{ group_ids: [1, 2] }]);
+    assert.equal(state.selectedGroupId, 1, 'the merged burst stays selected');
+    assert.equal(select.value, '1');
+    assert.equal(sequenceGets.at(-1), '/api/astro/sequences?group_id=1');
+    assert.equal(next.hidden, true);
+    assert.equal(element('#stack-astro').textContent, 'Stack 5 lights');
+    assert.equal(element('#announcer').textContent, '2 lights added to the sequence');
+    return;
+  }
   if (scenario.startsWith('astro')) {
     await load();
     assert.equal(element('#astro-group-count').textContent, 'No batch selected');
     await inspect(state.groups[0].photos[0]);
     element('#astro-tab').listeners.click();
+    await new Promise(setImmediate);  // the sequence list
+    assert.deepEqual(sequenceGets, ['/api/astro/sequences?group_id=1']);
+    const select = element('#astro-sequence');
+    assert.equal(select.value, '1', 'the burst selected in Review is the sequence');
     assert.equal(element('#astro-group-count').textContent, 'Burst 1 · 3 frames');
     const lights = document.querySelectorAll('#astro-lights input');
     assert.equal(lights.length, 3);
     assert.ok(lights.every(input => input.checked), 'every light starts included');
-    assert.equal(element('#prepare-astro').disabled, true, 'prepare requires explicit confirmation');
-    const confirm = element('#astro-confirm');
-    confirm.checked = true;
-    confirm.listeners.change();
-    assert.equal(element('#prepare-astro').disabled, false);
+    const stack = element('#stack-astro');
+    assert.equal(stack.textContent, 'Stack 3 lights');
+    assert.equal(stack.disabled, false, 'pressing Stack is the confirmation; there is no tick');
     lights[1].checked = false; lights[1].listeners.change();
     lights[2].checked = false; lights[2].listeners.change();
-    assert.equal(element('#prepare-astro').disabled, true, 'fewer than two lights cannot be stacked');
+    assert.equal(stack.textContent, 'Stack 1 light');
+    assert.equal(stack.disabled, true, 'fewer than two lights cannot be stacked');
     lights[1].checked = true; lights[1].listeners.change();
     await element('#browse-astro-darks').listeners.click();
     assert.equal(element('#astro-darks-path').textContent, '/cal/darks');
@@ -5338,28 +5434,26 @@ const regression = `
     } else { whiteBalance.checked = true; foreground.checked = false; }  // the markup's defaults; this stub has no HTML
     assert.equal(element('#astro-brightness').value, scenario === 'astro-recipe' ? 'brighter' : 'normal', 'a first visit stacks at normal');
     const options = scenario === 'astro-recipe' ? { white_balance: false, foreground: true, brightness: 'brighter' } : { white_balance: true, foreground: false, brightness: 'normal' };
-    await element('#prepare-astro').listeners.click();
+    await stack.listeners.click();
     assert.deepEqual(astroPosts, [{ group_id: 1, confirmed: true, excluded_photo_ids: [3], recipe, ...options, darks: '/cal/darks', flats: null, biases: null }]);
+    assert.equal(runs, 1, 'Stack prepares and runs in one press');
+    assert.equal(element('#astro-calibration-summary').textContent, 'darks');
     assert.ok(element('#astro-summary').textContent.endsWith(scenario === 'astro-recipe' ? 'Recipe: untracked · Sharp foreground · Brightness: brighter' : 'Recipe: tracked · Camera white balance · Brightness: normal'));
     assert.ok(recipes.every(input => input.disabled), 'a prepared job locks the recipe');
     assert.ok(whiteBalance.disabled && foreground.disabled && element('#astro-brightness').disabled, 'a prepared job locks the options');
     assert.ok(element('#astro-warnings').children[0].textContent.startsWith('Warning: No flat frames'));
     assert.ok(element('#astro-summary').textContent.includes('2 lights'));
     assert.ok(pathsText().includes('/managed/outputs/astro/7/manifest.json'));
-    assert.equal(element('#run-astro').disabled, false);
-    assert.equal(element('#prepare-astro').disabled, true, 'one managed job at a time');
+    assert.equal(stack.disabled, true, 'one managed job at a time');
     assert.equal(element('#cancel-astro').disabled, false);
-    assert.equal(lights[0].disabled, true, 'a prepared job locks the light selection');
-    assert.equal(confirm.disabled, true);
+    assert.equal(lights[0].disabled, true, 'a queued job locks the light selection');
+    assert.equal(select.disabled, true, 'and the sequence');
     assert.equal(element('#browse-astro-darks').disabled, true);
-    assert.ok(element('#astro-status').textContent.includes('Cancel this stack to change'));
+    assert.ok(element('#astro-status').textContent.includes('Cancel stack'));
     if (scenario === 'astro-debrief') assert.equal(element('#astro-debrief').hidden, true, 'a queued job shows no debrief');
     if (scenario === 'astro-open') assert.equal(element('#open-astro').disabled, true, 'a queued job has no stack to open');
-    await element('#run-astro').listeners.click();
-    assert.equal(runs, 1);
     assert.equal(state.astro.job.status, 'queued', 'the server answers run with the still-queued row');
     assert.equal(activeTimers, 1, 'polling starts as soon as run is accepted');
-    assert.equal(element('#run-astro').disabled, true, 'run cannot be submitted twice');
     await tick();
     assert.equal(state.astro.job.status, 'running');
     assert.ok(element('#astro-progress').value >= 10);
@@ -5455,10 +5549,10 @@ const regression = `
       }
     }
     assert.equal(element('#cancel-astro').disabled, true);
-    assert.equal(element('#run-astro').disabled, true);
-    assert.equal(element('#prepare-astro').disabled, false, 'a finished job frees the form');
+    assert.equal(stack.disabled, false, 'a finished job frees the form');
     assert.equal(lights[0].disabled, false);
-    assert.equal(confirm.disabled, false);
+    assert.equal(select.disabled, false);
+    assert.equal(sequenceGets.length, 2, 'a finished stack reloads the sequence list');
     return;
   }
   if (scenario === 'export-bad-preset') {
@@ -7169,19 +7263,20 @@ vm.runInNewContext(harness + fs.readFileSync(process.argv[1], 'utf8') + regressi
         self.assertEqual(str((self.root / "library" / "outputs" / "jpeg").resolve()), payload.get("jpeg_output_dir"))
         self.assertEqual(str((self.root / "library" / "outputs" / "astro").resolve()), payload.get("astro_output_dir"))
 
-    def test_astro_panel_has_explicit_confirmation_and_labeled_controls(self):
+    def astro_page(self):
         html = urllib.request.urlopen(self.base + "/", timeout=3).read().decode()
         parser = LandmarkParser()
         parser.feed(html)
-        by_id = {node["attrs"]["id"]: node for node in parser.nodes if "id" in node["attrs"]}
+        return html, parser, {node["attrs"]["id"]: node for node in parser.nodes if "id" in node["attrs"]}
+
+    def test_astro_panel_has_labeled_controls(self):
+        html, parser, by_id = self.astro_page()
         panel = by_id["astro-panel"]
-        confirm = by_id["astro-confirm"]
-        self.assertEqual(("input", "checkbox"), (confirm["tag"], confirm["attrs"].get("type")))
-        self.assertIn(panel, confirm["parents"])
-        self.assertTrue(any(node["tag"] == "label" and node["attrs"].get("for") == "astro-confirm" and "confirm" in node["text"].lower() for node in parser.nodes))
         self.assertEqual("fieldset", by_id["astro-lights-group"]["tag"])
+        self.assertEqual("Mount", next(node for node in parser.nodes if node["tag"] == "legend" and by_id["astro-recipe"] in node["parents"])["text"].strip())
         radios = [node for node in parser.nodes if node["attrs"].get("name") == "astro-recipe"]
         self.assertEqual([("radio", "tracked"), ("radio", "untracked")], [(node["attrs"].get("type"), node["attrs"].get("value")) for node in radios])
+        self.assertEqual(["Tracked", "Tripod (untracked)"], [node["parents"][-1]["text"].strip() for node in radios])
         self.assertTrue(all(by_id["astro-recipe"] in node["parents"] for node in radios))
         self.assertIn("checked", radios[0]["attrs"])
         options = [by_id["astro-white-balance"], by_id["astro-foreground"]]
@@ -7196,14 +7291,14 @@ vm.runInNewContext(harness + fs.readFileSync(process.argv[1], 'utf8') + regressi
             self.assertEqual(values, [node["attrs"].get("value") for node in parser.nodes if select in node["parents"] and node["tag"] == "option"])
             self.assertTrue(any(node["tag"] == "label" and node["attrs"].get("for") == select_id and node["text"].lower().startswith(label) for node in parser.nodes))
         self.assertIn(by_id["astro-options"], by_id["astro-brightness"]["parents"])
-        self.assertIn(by_id["astro-debrief"], by_id["astro-job-brightness"]["parents"])
+        self.assertEqual("astro-brightness-note", by_id["astro-job-brightness"]["attrs"].get("aria-describedby"))
         place = by_id["astro-place"]
         self.assertEqual("select", place["tag"])
         self.assertEqual(["dark_site", "city", "ship", "handheld"], [node["attrs"].get("value") for node in parser.nodes if place in node["parents"] and node["tag"] == "option"])
         self.assertTrue(any(node["tag"] == "label" and node["attrs"].get("for") == "astro-place" and "where you shot" in node["text"].lower() for node in parser.nodes))
-        self.assertEqual(("section", "ai-availability"), (by_id["astro-debrief"]["tag"], by_id["review-astro"]["attrs"].get("aria-describedby")))
-        self.assertIn(by_id["astro-debrief"], by_id["review-astro"]["parents"])
-        self.assertRegex(html, r'<button type="button" id="open-astro" class="secondary" disabled>Open in Review</button>\s*<button type="button" id="review-astro"')
+        self.assertEqual("ai-availability", by_id["review-astro"]["attrs"].get("aria-describedby"))
+        # One row under the image: Stack brightness, Look at the stack, Open in Review, then the TIFF.
+        self.assertRegex(html, r'id="astro-job-brightness"[\s\S]*?id="review-astro"[\s\S]*?id="open-astro"[\s\S]*?id="astro-tiff-size"[\s\S]*?id="remove-astro-tiff"')
         self.assertNotIn("aria-live", by_id["astro-debrief"]["attrs"])
         self.assertIn("legend", [child["tag"] for child in parser.nodes if by_id["astro-lights-group"] in child["parents"]])
         for kind in ("darks", "flats", "biases"):
@@ -7217,8 +7312,8 @@ vm.runInNewContext(harness + fs.readFileSync(process.argv[1], 'utf8') + regressi
             children = [node["attrs"].get("id") for node in parser.nodes if node["parents"] and node["parents"][-1] is row]
             self.assertEqual([f"astro-{kind}-label", f"astro-{kind}-path", f"browse-astro-{kind}", f"reset-astro-{kind}"], children)
         self.assertEqual(3, sum(node["attrs"].get("class") == "calibration-row" for node in parser.nodes))
-        for name in ("prepare-astro", "run-astro", "cancel-astro", "reveal-astro"):
-            self.assertEqual("button", by_id[name]["tag"])
+        for name in ("stack-astro", "cancel-astro", "reveal-astro", "remove-astro-tiff", "astro-add-previous", "astro-add-next"):
+            self.assertEqual(("button", "button"), (by_id[name]["tag"], by_id[name]["attrs"].get("type")), name)
             self.assertIn(panel, by_id[name]["parents"])
         self.assertEqual("progress", by_id["astro-progress"]["tag"])
         self.assertTrue(by_id["astro-progress"]["attrs"].get("aria-labelledby"))
@@ -7228,6 +7323,76 @@ vm.runInNewContext(harness + fs.readFileSync(process.argv[1], 'utf8') + regressi
         self.assertIn("Warning: ", javascript)  # non-colour warning cue
         self.assertIn("clearInterval", javascript)  # polling stops on terminal states
         self.assertNotRegex(javascript, r"astro[^\n]*\.innerHTML")
+
+    def test_astro_panel_has_sequence_list_one_stack_button_and_no_confirm_tick(self):
+        html, parser, by_id = self.astro_page()
+        for gone in ("prepare-astro", "run-astro", "astro-confirm"):
+            self.assertNotIn(gone, by_id)
+        sequence = by_id["astro-sequence"]
+        self.assertEqual("select", sequence["tag"])
+        self.assertTrue(any(node["tag"] == "label" and node["attrs"].get("for") == "astro-sequence" for node in parser.nodes))
+        for name in ("astro-add-previous", "astro-add-next"):
+            self.assertIn("hidden", by_id[name]["attrs"], "no neighbour until the sequences say so")
+        stack = by_id["stack-astro"]
+        self.assertNotIn("secondary", stack["attrs"].get("class", ""), "Stack is the primary, amber button")
+        self.assertIn("disabled", stack["attrs"])
+        setup, result = by_id["astro-setup"], by_id["astro-result"]
+        self.assertEqual(("astro-setup", "astro-result"), (setup["attrs"].get("class"), result["attrs"].get("class")))
+        for name in ("astro-sequence", "astro-lights", "stack-astro", "cancel-astro", "astro-status", "astro-progress", "astro-warnings"):
+            self.assertIn(setup, by_id[name]["parents"], name)
+        for name in ("astro-stack", "astro-job-brightness", "open-astro", "remove-astro-tiff", "astro-pick-note", "astro-debrief", "astro-files"):
+            self.assertIn(result, by_id[name]["parents"], name)
+        self.assertIn("hidden", by_id["astro-pick-note"]["attrs"])
+        self.assertIn("This stack is the pick for its burst. All keepers will tag and export it in place of a light.", by_id["astro-pick-note"]["text"])
+        dialog = by_id["astro-tiff-confirm"]
+        self.assertEqual(("dialog", "astro-tiff-confirm-text"), (dialog["tag"], dialog["attrs"].get("aria-labelledby")))
+        self.assertIn(dialog, by_id["astro-tiff-confirm-yes"]["parents"])
+        styles = (Path(__file__).resolve().parents[1] / "src" / "lumen" / "static" / "styles.css").read_text()
+        self.assertRegex(styles, r"\.astro-layout \{[^}]*grid-template-columns: 25rem minmax\(0, 1fr\)")
+        self.assertRegex(styles, r"@media \(max-width: 900px\) \{[^}]*\.astro-layout \{ grid-template-columns: minmax\(0, 1fr\)")
+        self.assertRegex(styles, r"#rail-show-batches \{[^}]*color: var\(--black\);[^}]*background: var\(--amber\)")
+        self.assertRegex(styles, r"#astro-stack img \{[^}]*width: 100%")
+
+    def test_astro_panel_folds_calibration_debrief_and_files(self):
+        html, parser, by_id = self.astro_page()
+        for name in ("astro-calibration", "astro-debrief", "astro-files"):
+            self.assertEqual("details", by_id[name]["tag"], name)
+            self.assertEqual("summary", next(node for node in parser.nodes if by_id[name] in node["parents"])["tag"], name)
+        self.assertIn(by_id["astro-debrief"], by_id["astro-place"]["parents"])
+        self.assertIn(by_id["astro-calibration"], by_id["browse-astro-darks"]["parents"])
+        for name in ("astro-paths", "astro-log", "reveal-astro"):
+            self.assertIn(by_id["astro-files"], by_id[name]["parents"], name)
+        self.assertIn(by_id["astro-calibration-summary"], [node for node in parser.nodes if node["tag"] == "span"])
+
+    def test_javascript_stack_button_prepares_then_runs_with_confirmed_true(self):
+        javascript = (Path(__file__).resolve().parents[1] / "src" / "lumen" / "static" / "app.js").read_text()
+        block = javascript[javascript.index("document.querySelector('#stack-astro').addEventListener"):]
+        block = block[:block.index("\n}));") ]
+        self.assertIn("confirmed: true", block)
+        self.assertLess(block.index("post('/api/astro/jobs'"), block.index("/run`"))
+        self.assertIn("watchJob(", block)
+        self.assertIn("`Stack ${lightsText(", javascript)
+        self.assertIn("included < 2", javascript)
+
+    def test_javascript_astro_tab_hides_rail_without_touching_the_saved_choice(self):
+        javascript = (Path(__file__).resolve().parents[1] / "src" / "lumen" / "static" / "app.js").read_text()
+        self.assertIn("function showRail(shown, remember = true)", javascript)
+        self.assertIn("showRail(false, false)", javascript)
+        self.assertIn("showRail(state.astro.rail, false)", javascript)
+        self.run_javascript_cleanup_regression("astro-rail")
+
+    def test_javascript_remove_tiff_asks_then_disables_brightness(self):
+        javascript = (Path(__file__).resolve().parents[1] / "src" / "lumen" / "static" / "app.js").read_text()
+        for text in ("Changing this stack's brightness will then need a new stack.", "'TIFF removed'",
+                     "The TIFF was removed; stack again to change brightness.", "/remove-tiff`"):
+            self.assertIn(text, javascript)
+        self.run_javascript_cleanup_regression("astro-sequence")
+
+    def test_javascript_add_burst_merges_and_reloads_sequences(self):
+        javascript = (Path(__file__).resolve().parents[1] / "src" / "lumen" / "static" / "app.js").read_text()
+        for text in ("`/api/astro/sequences", "'same exposure'", "'exposure differs'", "added to the sequence`", "post('/api/groups/merge'"):
+            self.assertIn(text, javascript)
+        self.run_javascript_cleanup_regression("astro-sequence")
 
     def test_javascript_keep_only_picks_the_frame_and_rejects_the_rest_of_its_burst(self):
         self.run_javascript_cleanup_regression("keep-only")
