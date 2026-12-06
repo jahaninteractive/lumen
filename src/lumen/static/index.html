@@ -166,15 +166,17 @@
         </section>
         <section id="astro-panel" role="tabpanel" aria-labelledby="astro-tab" tabindex="0" hidden>
           <h2>Stack a night-sky batch with Siril</h2>
-          <p class="lead">Stacks the selected batch with one reviewed Siril script. Camera originals are never changed.</p>
+          <p id="astro-availability" class="quiet">Checking Siril…</p>
           <details class="how"><summary>How this works</summary>
-          <p class="quiet">Lumen links the selected batch into its own library folder and runs one reviewed Siril script. Camera originals are never changed. Darks, flats, and biases are optional; missing sets only add a warning.</p>
+          <p class="quiet">Stacks the selected batch with one reviewed Siril script. Camera originals are never changed.</p>
+          <p class="quiet">A burst of two or more exposures of a second or longer is listed as a sequence. When the burst just before or after it is the same camera and within ten minutes, Add the previous or next burst merges the two.</p>
+          <p class="quiet">Stack links the ticked lights into Lumen's own library folder and runs the script at once. One stack runs at a time, and everything is written below the library outputs folder. Darks, flats, and biases are optional; missing sets only add a warning.</p>
           <p class="quiet">AI triage is advice only. Flagged means cloud, not sky, trailing, or a cloud band; no light is unchecked until you confirm.</p>
-          <p class="quiet">The result is a linear 16-bit TIFF for developing: it opens almost black until you stretch it in darktable or Siril and set white balance on the sky. Beside it, a JPEG of the same name is Siril's auto-stretch, so you can judge the stack at a glance. Both are named from the first light's date, camera and settings and carry its camera metadata. Stars are aligned, so a foreground smears; blend it back from a single frame.</p>
+          <p class="quiet">The finished stack joins its lights' burst as the pick, so All keepers tags and exports it in place of a light; Open in Review shows it there. Stars are aligned, so on a tripod the foreground smears; Sharp foreground stacks the ground separately and blends it back.</p>
+          <p class="quiet">The stack you see is a JPEG, Siril's stretch of the result. Beside it is a linear 16-bit TIFF for developing elsewhere: it opens almost black until you stretch it in darktable or Siril and set white balance on the sky. Both are named from the first light's date, camera and settings and carry its camera metadata. Stack brightness stretches the JPEG again from the TIFF. Remove TIFF frees the TIFF's space, often hundreds of megabytes; after that, a different brightness needs a new stack.</p>
           <p class="quiet">After a stack, the debrief reads the frames' EXIF and Siril's log; Lumen's rules write it, so it needs no AI. Look at the stack asks the review model for notes on what it sees in the preview; it never changes the settings.</p>
           <p class="quiet">Shooting for a good stack: keep every light at the same exposure, ISO and aperture. Keep exposures short enough that stars stay points, about 5 seconds at 28 mm f/4 on a high-resolution body (the NPF rule; the 500 rule is too long for these sensors). Take more frames rather than longer ones: 15 to 30 lights, since noise falls with the square root of the count, so 4 frames only halve it. Add about 10 darks with the lens cap on, at the same exposure, ISO and temperature.</p>
           </details>
-          <p id="astro-availability" class="quiet">Checking Siril…</p>
           <div class="astro-layout">
           <div id="astro-setup" class="astro-setup">
           <section class="astro-box" aria-labelledby="astro-sequence-heading">
@@ -196,7 +198,7 @@
           <section class="astro-box" aria-labelledby="astro-stack-heading">
             <h3 id="astro-stack-heading">Stack</h3>
             <fieldset id="astro-recipe"><legend>Mount</legend><div class="scope-options"><label><input type="radio" name="astro-recipe" value="tracked" checked> Tracked</label><label><input type="radio" name="astro-recipe" value="untracked"> Tripod (untracked)</label></div></fieldset>
-            <fieldset id="astro-options"><legend>Options</legend><div class="scope-options"><label><input type="checkbox" id="astro-foreground"> Sharp foreground (stacks the ground separately; for tripod shots)</label><label><input type="checkbox" id="astro-white-balance" checked> Camera white balance</label><label for="astro-brightness">Brightness <select id="astro-brightness"><option value="darker">Darker</option><option value="normal" selected>Normal</option><option value="brighter">Brighter</option></select></label></div></fieldset>
+            <fieldset id="astro-options"><legend>Options</legend><div class="scope-options"><label><input type="checkbox" id="astro-white-balance" checked> Camera white balance</label><label for="astro-brightness">Brightness <select id="astro-brightness"><option value="darker">Darker</option><option value="normal" selected>Normal</option><option value="brighter">Brighter</option></select></label><label><input type="checkbox" id="astro-foreground"> Sharp foreground (stacks the ground separately; for tripod shots)</label></div></fieldset>
             <details id="astro-calibration"><summary>Calibration frames · <span id="astro-calibration-summary">none</span></summary>
             <div class="calibration">
             <div class="calibration-row">

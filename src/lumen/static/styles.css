@@ -429,6 +429,8 @@ kbd { display: inline-block; min-width: 1.6rem; padding: 0 .35rem; border: 1px s
 .actions { display: grid; gap: .6rem; margin-top: 1.25rem; }
 
 /* Layout A: choosing and stacking in a narrow column on the left, the stack as large as the rest allows. */
+#astro-panel > h2, #astro-availability { display: inline; margin: 0 1rem 0 0; }  /* Siril's one line beside the heading */
+#astro-panel > .how { margin-bottom: .25rem; }
 .astro-layout { display: grid; grid-template-columns: 25rem minmax(0, 1fr); gap: 1.5rem; align-items: start; }
 .astro-setup { display: grid; gap: 1rem; min-width: 0; }
 .astro-box { min-width: 0; padding: .75rem 1rem; border: 1px solid var(--line); border-radius: 8px; background: var(--charcoal); }
@@ -439,7 +441,7 @@ kbd { display: inline-block; min-width: 1.6rem; padding: 0 .35rem; border: 1px s
 #astro-sequence-facts { margin: .35rem 0 0; font-variant-numeric: tabular-nums; }
 #astro-lights-group > p { margin: 0 0 .5rem; font-size: .85rem; }
 /* Each light is its checkbox's label: thumbnail, box and time, then triage in words (the danger outline only repeats it). */
-#astro-lights { display: grid; grid-template-columns: repeat(auto-fill, minmax(5.25rem, 1fr)); gap: .5rem; max-height: 17rem; overflow-y: auto; padding: 2px; }
+#astro-lights { display: grid; grid-template-columns: repeat(auto-fill, minmax(5.25rem, 1fr)); gap: .5rem; max-height: 15.5rem; overflow-y: auto; padding: 2px; }
 #astro-lights label { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: .1rem .35rem; font-size: .8rem; font-variant-numeric: tabular-nums; cursor: pointer; }
 #astro-lights img { grid-column: 1 / -1; display: block; width: 100%; aspect-ratio: 3 / 2; object-fit: cover; border-radius: 4px; background: var(--graphite); }
 #astro-lights input, #astro-lights span:not(.triage) { grid-row: 2; }
@@ -454,6 +456,8 @@ kbd { display: inline-block; min-width: 1.6rem; padding: 0 .35rem; border: 1px s
 #astro-panel .scope-options { gap: .25rem 1rem; margin: .25rem 0 .5rem; }
 #astro-panel .scope-options label { flex-wrap: nowrap; }  /* the text wraps beside its box, never under it */
 #astro-panel .scope-options input { flex: none; }
+#astro-recipe legend { float: left; margin-right: 1rem; line-height: 44px; }  /* Mount and its two radios on one row */
+#astro-recipe .scope-options, #astro-options .scope-options { margin: 0; }
 #astro-calibration summary, #astro-debrief summary, #astro-files summary { min-height: 44px; padding: .65rem 0; color: var(--cyan); cursor: pointer; font-weight: 700; }
 .calibration { display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: .35rem .5rem; }
 .calibration-row { display: contents; }

@@ -2990,7 +2990,10 @@ async function fetch(url, options = {}) {
       : scenario.startsWith('keyword') && url.endsWith('/1') ? { model: 'fast-model', data: { description: 'Penguins on ice', subjects: [...keywordData.subjects], suggested: [...keywordData.suggested], species: [{ name: 'gentoo penguin', confidence: 0.82 }] } } : null, warnings: scenario === 'raw-warning' && url.endsWith('/2') ? ['Sony reduced-size lossless raw; darktable cannot decode it'] : [] };
   else if (/^\/api\/photos\/\d+\/exif$/.test(url)) {
     exifRequests.push(url);
-    payload = { photo_id: Number(url.split('/')[3]), fields: [{ label: 'Camera', value: 'ILCE-7CM2' }, { label: 'ISO', value: '100' }] };
+    const id = Number(url.split('/')[3]);
+    payload = { photo_id: id, fields: scenario === 'astro-sequence'
+      ? [{ label: 'Focal length', value: '28.0 mm' }, { label: 'Aperture', value: 'f/4.0' }, { label: 'Shutter speed', value: '5 s' }, { label: 'ISO', value: id >= 4 ? '6400' : '3200' }]
+      : [{ label: 'Camera', value: 'ILCE-7CM2' }, { label: 'ISO', value: '100' }] };
   }
   else if (/^\/api\/photos\/\d+\/crops$/.test(url)) {
     cropLoads += 1;
@@ -5356,11 +5359,14 @@ const regression = `
     assert.deepEqual(select.children.map(option => option.value), ['', '2', '1']);
     assert.equal(select.value, '1');
     assert.ok(select.children[2].textContent.endsWith(' · 3 lights · stacked'), select.children[2].textContent);
-    assert.equal(element('#astro-sequence-facts').textContent, '3 lights · 5 s');
+    for (let i = 0; i < 3; i++) await new Promise(setImmediate);  // the first lights' EXIF
+    assert.equal(element('#astro-sequence-facts').textContent, '3 lights · 5 s · f/4 · ISO 3200 · 28 mm', 'ISO, aperture and focal length come from the first light');
+    assert.equal(element('#astro-group-count').textContent, 'Burst 1', 'the count is said once, in the facts line');
     assert.equal(element('#astro-add-previous').hidden, true);
     const next = element('#astro-add-next');
     assert.equal(next.hidden, false);
-    assert.match(next.textContent, /^Add the next burst · 2 frames · .+ – .+ · same exposure$/);
+    assert.match(next.textContent, /^Add the next burst · 2 frames · .+ – .+ · ISO differs$/);
+    assert.deepEqual(exifRequests, ['/api/photos/1/exif', '/api/photos/4/exif'], "each sequence's first light, once");
     assert.equal(state.astro.job?.job_id, 7, "the sequence's stack fills the result column");
     assert.equal(element('#astro-stack').hidden, false);
     assert.equal(element('#astro-tiff-size').textContent, 'TIFF 212 MB');
@@ -5389,6 +5395,7 @@ const regression = `
     select.value = '1';
     await select.listeners.change();
     assert.equal(state.astro.job?.job_id, 7);
+    assert.deepEqual(exifRequests, ['/api/photos/1/exif', '/api/photos/4/exif'], 'redraws read the cache');
     await next.listeners.click();
     assert.deepEqual(mergePosts, [{ group_ids: [1, 2] }]);
     assert.equal(state.selectedGroupId, 1, 'the merged burst stays selected');
@@ -5408,7 +5415,7 @@ const regression = `
     assert.deepEqual(sequenceGets, ['/api/astro/sequences?group_id=1']);
     const select = element('#astro-sequence');
     assert.equal(select.value, '1', 'the burst selected in Review is the sequence');
-    assert.equal(element('#astro-group-count').textContent, 'Burst 1 · 3 frames');
+    assert.equal(element('#astro-group-count').textContent, 'Burst 1');
     const lights = document.querySelectorAll('#astro-lights input');
     assert.equal(lights.length, 3);
     assert.ok(lights.every(input => input.checked), 'every light starts included');
@@ -6872,7 +6879,6 @@ vm.runInNewContext(harness + fs.readFileSync(process.argv[1], 'utf8') + regressi
             "add-panel": "Copy a memory card with verification, or add photos already on a drive. Originals are never moved, renamed or changed.",
             "review-panel": "The fast model looks for technical failures in keepers. Nothing is rejected until you choose Reject.",
             "assist-panel": "Tags, a problem scan and a caption for every keeper that lacks them. Already finished work is skipped.",
-            "astro-panel": "Stacks the selected batch with one reviewed Siril script. Camera originals are never changed.",
             "export-panel": "sRGB JPEGs with camera EXIF, caption, keywords and rating. Only Full resolution keeps GPS.",
             "clear-panel": "Camera originals and finished exports remain. Working files move to recoverable library trash.",
         }
@@ -6901,6 +6907,18 @@ vm.runInNewContext(harness + fs.readFileSync(process.argv[1], 'utf8') + regressi
             summary = children(fold)[0]
             self.assertEqual(("summary", "How this works"), (summary["tag"], summary["text"].strip()))
         self.assertFalse([node for node in parser.nodes if "terms" in node["attrs"].get("class", "").split()], "the glossary is gone")
+        # Astro keeps its left column on one screen: the heading, Siril's one line, then the fold holding the lead.
+        astro = children(by_id["astro-panel"])
+        self.assertEqual(["h2", "p", "details"], [node["tag"] for node in astro[:3]])
+        self.assertEqual("astro-availability", astro[1]["attrs"].get("id"))
+        self.assertEqual("how", astro[2]["attrs"].get("class"))
+        text = " ".join(astro[2]["text"].split())
+        for sentence in ("Stacks the selected batch with one reviewed Siril script. Camera originals are never changed.",
+                         "exposures of a second or longer is listed as a sequence", "joins its lights' burst as the pick",
+                         "linear 16-bit TIFF", "Remove TIFF frees", "a different brightness needs a new stack"):
+            self.assertIn(sentence, text)
+        for gone in ("Prepare", "Run stack", "confirm the batch"):
+            self.assertNotIn(gone, text)
         develop = [node for node in parser.nodes if node["attrs"].get("class") == "how" and by_id["develop-panel"] in node["parents"]]
         self.assertEqual(1, len(develop), "one fold for the Develop panel's explanations")
         text = " ".join(develop[0]["text"].split())
@@ -7352,6 +7370,7 @@ vm.runInNewContext(harness + fs.readFileSync(process.argv[1], 'utf8') + regressi
         self.assertRegex(styles, r"@media \(max-width: 900px\) \{[^}]*\.astro-layout \{ grid-template-columns: minmax\(0, 1fr\)")
         self.assertRegex(styles, r"#rail-show-batches \{[^}]*color: var\(--black\);[^}]*background: var\(--amber\)")
         self.assertRegex(styles, r"#astro-stack img \{[^}]*width: 100%")
+        self.assertRegex(styles, r"#astro-lights \{[^}]*max-height: 15\.5rem", "about two and a half rows, so a cut-off row shows there is more")
 
     def test_astro_panel_folds_calibration_debrief_and_files(self):
         html, parser, by_id = self.astro_page()
@@ -7372,6 +7391,8 @@ vm.runInNewContext(harness + fs.readFileSync(process.argv[1], 'utf8') + regressi
         self.assertLess(block.index("post('/api/astro/jobs'"), block.index("/run`"))
         self.assertIn("watchJob(", block)
         self.assertIn("`Stack ${lightsText(", javascript)
+        self.assertIn("succeeded: 'Stack finished.',", javascript, "one short sentence; the TIFF is explained under How this works")
+        self.assertNotIn("is linear", javascript)
         self.assertIn("included < 2", javascript)
 
     def test_javascript_astro_tab_hides_rail_without_touching_the_saved_choice(self):
@@ -7390,7 +7411,7 @@ vm.runInNewContext(harness + fs.readFileSync(process.argv[1], 'utf8') + regressi
 
     def test_javascript_add_burst_merges_and_reloads_sequences(self):
         javascript = (Path(__file__).resolve().parents[1] / "src" / "lumen" / "static" / "app.js").read_text()
-        for text in ("`/api/astro/sequences", "'same exposure'", "'exposure differs'", "added to the sequence`", "post('/api/groups/merge'"):
+        for text in ("`/api/astro/sequences", "'same exposure'", "'exposure differs'", "'same settings'", "added to the sequence`", "post('/api/groups/merge'"):
             self.assertIn(text, javascript)
         self.run_javascript_cleanup_regression("astro-sequence")
 

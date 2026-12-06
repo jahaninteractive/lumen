@@ -2378,9 +2378,38 @@ document.querySelector('#start-ingest').addEventListener('click', () => ingestAc
 
 const ASTRO_WORDS = { queued: 'Stack queued.', running: 'Stack running.', succeeded: 'Stack finished.', failed: 'Stack failed.', cancelled: 'Stack cancelled.', interrupted: 'Stack interrupted.' };
 
+// A stack is never a light; lights read in shooting order, not by rank.
+function lightPhotos(group) {
+  return (group?.photos || []).filter(photo => !photo.is_stack).sort((a, b) => (a.captured_at || '').localeCompare(b.captured_at || ''));
+}
+
+// ISO, aperture and focal length are not stored on a frame: read from a burst's first light's EXIF once per page,
+// then redraw from whatever is selected by then. Null while asking, when the burst is filtered out, or when it failed.
+const astroExif = new Map();  // photo id -> { aperture, iso, focal } | null
+function firstLightSettings(groupId) {
+  const light = lightPhotos(state.groups.find(item => item.id === groupId))[0];
+  if (!light) return null;
+  if (!astroExif.has(light.id)) {
+    astroExif.set(light.id, null);
+    request(`/api/photos/${light.id}/exif`).then(({ fields }) => {
+      const value = label => fields.find(field => field.label === label)?.value;
+      astroExif.set(light.id, { aperture: value('Aperture')?.replace(/\.0$/, ''), iso: value('ISO'), focal: value('Focal length')?.replace(/\.0 mm$/, ' mm') });
+      updateWorkflow();
+    }, () => {});  // original offline or no exiftool: the line keeps lights and exposure
+  }
+  return astroExif.get(light.id);
+}
+
+function settingsDiffer(sequence, neighbour) {
+  const [mine, theirs] = [firstLightSettings(sequence.group_id), firstLightSettings(neighbour.group_id)];
+  if (!mine || !theirs) return neighbour.same_settings ? 'same exposure' : 'exposure differs';
+  const parts = [!neighbour.same_settings && 'exposure', mine.iso !== theirs.iso && 'ISO', mine.aperture !== theirs.aperture && 'aperture'].filter(Boolean);
+  if (!parts.length) return 'same settings';
+  return parts.length === 1 ? `${parts[0]} differs` : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)} differ`;
+}
+
 function renderAstroLights(group) {
-  // A stack is never a light; lights read in shooting order, not by rank.
-  const lights = (group?.photos || []).filter(photo => !photo.is_stack).sort((a, b) => (a.captured_at || '').localeCompare(b.captured_at || ''));
+  const lights = lightPhotos(group);
   const key = group ? lights.map(photo => photo.id).join(',') : null;
   if (key === state.astro.lightsKey) return;
   state.astro.lightsKey = key;
@@ -2589,7 +2618,7 @@ function setAstroJob(job) {
   const text = {
     queued: 'Stack queued; Siril starts in a moment. Cancel stack stops it.',
     running: `Stacking… about ${Math.floor(percent / 10) * 10}% complete. Cancel stack stops only this job's Siril process.`,
-    succeeded: 'Stack finished. The 16-bit TIFF is linear, so it opens almost black: stretch it in darktable or Siril. The preview JPEG shows it auto-stretched. Both carry the first light\'s camera metadata.',
+    succeeded: 'Stack finished.',
     failed: `Stack failed: ${job.error || 'unknown error'}. The manifest and Siril log remain in the job folder for review.`,
     cancelled: 'Stack cancelled. No result was recorded; the manifest and log remain in the job folder.',
     interrupted: 'Stack was interrupted by a Lumen restart. Press Stack again; the manifest and log remain for review.',
@@ -2857,23 +2886,26 @@ function updateWorkflow() {
   const siril = state.status?.tools?.['siril-cli']?.available === true;
   const job = state.astro.job;
   const activeJob = JOB_ACTIVE.includes(job?.status);
-  document.querySelector('#astro-group-count').textContent = group ? `Burst ${groupIndex + 1} · ${frameCount(group.photos.length)}` : 'No batch selected';
-  document.querySelector('#astro-availability').textContent = siril ? 'Siril is ready. One stack runs at a time; everything is written below the library outputs folder.' : 'siril-cli is unavailable. Install Siril or add it to PATH, restart Lumen, then reload this page.';
+  const sequence = astroSequence();
+  // The facts line under the select already counts the lights; the legend counts them only when there is none.
+  document.querySelector('#astro-group-count').textContent = !group ? 'No batch selected' : sequence ? `Burst ${groupIndex + 1}` : `Burst ${groupIndex + 1} · ${lightsText(lightPhotos(group).length)}`;
+  document.querySelector('#astro-availability').textContent = siril ? 'Siril is ready.' : 'siril-cli is unavailable. Install Siril or add it to PATH, restart Lumen, then reload this page.';
   const included = astroLights().included;
   const stackButton = document.querySelector('#stack-astro');
   stackButton.textContent = `Stack ${lightsText(included)}`;
   stackButton.disabled = state.busy || !siril || !group || included < 2 || activeJob;
   document.querySelectorAll('#astro-lights input').forEach(input => { input.disabled = activeJob; });
-  const sequence = astroSequence();
   sequenceSelect.value = sequence ? String(sequence.group_id) : '';
   sequenceSelect.disabled = state.busy || activeJob;
-  document.querySelector('#astro-sequence-facts').textContent = sequence ? [lightsText(sequence.light_count), exposureText(sequence.exposure_seconds)].filter(Boolean).join(' · ') : '';
+  const camera = sequence && !document.querySelector('#astro-panel').hidden ? firstLightSettings(sequence.group_id) : null;
+  document.querySelector('#astro-sequence-facts').textContent = sequence ? [lightsText(sequence.light_count), exposureText(sequence.exposure_seconds),
+    camera?.aperture, camera?.iso && `ISO ${camera.iso}`, camera?.focal].filter(Boolean).join(' · ') : '';
   for (const side of ['previous', 'next']) {
     const neighbour = sequence?.[side];
     const button = document.querySelector(`#astro-add-${side}`);
     button.hidden = !neighbour;
     button.disabled = state.busy || activeJob;
-    if (neighbour) button.textContent = `Add the ${side} burst · ${frameCount(neighbour.light_count)} · ${sequenceSpan(neighbour)} · ${neighbour.same_settings ? 'same exposure' : 'exposure differs'}`;
+    if (neighbour) button.textContent = `Add the ${side} burst · ${frameCount(neighbour.light_count)} · ${sequenceSpan(neighbour)} · ${camera ? settingsDiffer(sequence, neighbour) : neighbour.same_settings ? 'same exposure' : 'exposure differs'}`;
   }
   const chosen = Object.entries(state.astro.folders).filter(([, path]) => path).map(([kind]) => kind);
   document.querySelector('#astro-calibration-summary').textContent = chosen.length ? chosen.join(', ') : 'none';
