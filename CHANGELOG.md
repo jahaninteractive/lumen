@@ -5,6 +5,10 @@ Versions follow `MAJOR.MINOR.PATCH`. The version lives in
 UI, in `lumen --version`, and as `version` in `lumen doctor --json` and
 `GET /api/status`.
 
+## 0.13.0 (2026-12-06)
+
+- An astro stack's JPEG brightness is a choice: **Brightness** (Darker, Normal, Brighter; Normal by default and a little brighter than 0.12.1's) under the Astro tab's Options, and `lumen astro prepare --brightness`. A finished stack's **Stack brightness** stretches its JPEG again from the TIFF without restacking (`POST /api/astro/jobs/<id>/brightness`); a catalogued stack frame follows, keeping its tags and caption. The TIFF is unchanged.
+
 ## 0.12.1 (2026-12-05)
 
 - An astro stack's JPEG is stretched to a darker sky with more colour: the old stretch lifted a frame that is mostly dark ground to a grey wash. The TIFF is unchanged by this.

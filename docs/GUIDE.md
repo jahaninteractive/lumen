@@ -1181,7 +1181,7 @@ working directory.
    to every frame, for untracked tripod shots). The CLI takes
    `--recipe tracked|untracked`.
 
-   Under **Options**, two tick boxes the browser remembers:
+   Under **Options**, two tick boxes and a choice the browser remembers:
    - **Camera white balance** (ticked at first): the stack gets the white
      balance you set on the camera, read from the first light, so stars and
      sky are not green. A light with none to read (a FITS or TIFF light, a
@@ -1203,6 +1203,11 @@ working directory.
      so the Untracked recipe's uneven edge strip is not cropped away; crop it
      yourself. The stack takes about two and a half times as long. The CLI
      takes `--foreground`.
+   - **Brightness** (Normal at first; Darker, Normal or Brighter): how far the
+     preview JPEG is stretched. The stretch lifts the whole frame's median, so
+     a frame that is mostly sky looks right at Normal, and one that is mostly
+     dark ground may want Brighter. The TIFF is linear whatever you choose. The
+     CLI takes `--brightness darker|normal|brighter`.
 4. Choose **Where you shot**: Dark site, City or light pollution, Ship or
    boat, or Handheld. It changes only the debrief's advice (ship and handheld cap the
    exposure and suggest the Untracked recipe), never the stack, and the browser
@@ -1222,7 +1227,12 @@ working directory.
    `2026-10-18_2129_ILCE-7CM2_28mm_f4_4x15s_ISO3200.tif` (date, time, camera,
    focal length, aperture, count x exposure, ISO; mixed exposures read as a
    range such as `13-20s`). The preview sits beside the debrief and opens full
-   size in a new tab; **Show job folder in Finder** selects the TIFF. The TIFF
+   size in a new tab; **Stack brightness** beside **Look at the stack**
+   stretches the JPEG again from the TIFF at Darker, Normal or Brighter in a
+   few seconds, without stacking again (the TIFF is only read; a stack made
+   before Lumen 0.13.0 shows "As stacked" until you choose). If the stack is in
+   the catalog, its frame follows the new JPEG and keeps its tags and caption;
+   a saved crop is dropped. **Show job folder in Finder** selects the TIFF. The TIFF
    is linear and looks dark until stretched in Siril or another editor.
    Provenance (`astro_stacked`) is recorded for every light and in each
    light's sidecar.
